@@ -36,9 +36,12 @@ async def _claim_task(conn: psycopg.AsyncConnection) -> dict | None:
         LIMIT 1
         FOR UPDATE SKIP LOCKED
         """,
-        row_factory=dict_row,  # type: ignore[call-arg]
     )
-    return await cur.fetchone()  # type: ignore[return-value]
+    row = await cur.fetchone()
+    if row is None:
+        return None
+    cols = ["id", "study_id", "series_id", "task_type", "payload"]
+    return dict(zip(cols, row))
 
 
 async def _mark(conn: psycopg.AsyncConnection, task_id: int, status: str, error: str | None = None) -> None:

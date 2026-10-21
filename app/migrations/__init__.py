@@ -52,6 +52,9 @@ def migration_modules() -> list[str]:
 def run(only_list: bool = False) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     with connect() as conn:
+        # Advisory lock prevents two processes (web + worker) from racing on startup.
+        # The second one will wait, find nothing pending, and return immediately.
+        conn.execute("SELECT pg_advisory_lock(20261021)")
         done = applied(conn)
         pending = [m for m in migration_modules() if m not in done]
         if not pending:
@@ -73,6 +76,7 @@ def run(only_list: bool = False) -> None:
                 logger.exception("迁移 %s 失败，已回滚", name)
                 raise
             logger.info("完成 %s", name)
+        # Lock releases automatically when the connection closes.
 
 
 def __main__() -> None:
