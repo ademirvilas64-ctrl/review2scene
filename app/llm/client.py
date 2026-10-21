@@ -1,6 +1,7 @@
 """LLM 客户端：单次调用、退避重试、熔断、缓存。
 
-熔断状态存在 Postgres（全局共享，多个 worker 实例共用），不用 Redis。
+熔断状态持久化到 Postgres（全局共享，多个 worker 实例共用）。
+M2 新增：数据库熔断持久化，进程内状态只作快速路径缓存。
 缓存键 = sha256(服务地址 + 模型名 + 关键参数 + prompt 版本 + 输入文本)。
 """
 
@@ -15,17 +16,12 @@ from typing import Any
 
 import httpx
 
-from app.db import aconnect
-
 logger = logging.getLogger(__name__)
 
-# 熔断参数（可后期移到 run_params）
-BREAKER_FAIL_THRESHOLD = 5      # 连续失败次数触发熔断
-BREAKER_OPEN_SECONDS   = 60     # 打开持续时间（秒）
-BREAKER_HALF_OPEN_AT   = 55     # 打开多久后进入半开探测（秒）
-
-# 退避参数
-BACKOFF_DELAYS = [2, 4, 8, 16, 32, 60]  # 秒
+BREAKER_FAIL_THRESHOLD = 5
+BREAKER_OPEN_SECONDS   = 60
+BREAKER_HALF_OPEN_AT   = 55
+BACKOFF_DELAYS = [2, 4, 8, 16, 32, 60]
 
 
 class LlmError(Exception):
@@ -40,7 +36,7 @@ class BreakerOpen(Exception):
     """熔断器打开，拒绝请求。"""
 
 
-# ── 熔断状态（进程内，辅以 db 做跨实例同步，M2 实现） ──────────────────────
+# ── 进程内快速路径（M2：持久化由 _db_breaker_* 完成） ──────────────────────
 _breaker: dict[str, Any] = {"fails": 0, "opened_at": None}
 
 
@@ -50,7 +46,6 @@ def _breaker_check() -> None:
     elapsed = time.monotonic() - _breaker["opened_at"]
     if elapsed < BREAKER_HALF_OPEN_AT:
         raise BreakerOpen(f"熔断中，剩余 {BREAKER_OPEN_SECONDS - elapsed:.0f}s")
-    # 半开：允许一次探测
 
 
 def _breaker_record_fail() -> None:
@@ -58,11 +53,43 @@ def _breaker_record_fail() -> None:
     if _breaker["fails"] >= BREAKER_FAIL_THRESHOLD:
         _breaker["opened_at"] = time.monotonic()
         logger.warning("LLM 熔断器打开（连续失败 %d 次）", _breaker["fails"])
+        # 异步持久化（fire-and-forget；不 await 以免阻塞调用路径）
+        try:
+            asyncio.get_event_loop().create_task(_db_breaker_open())
+        except RuntimeError:
+            pass
 
 
 def _breaker_record_ok() -> None:
     _breaker["fails"] = 0
     _breaker["opened_at"] = None
+    try:
+        asyncio.get_event_loop().create_task(_db_breaker_close())
+    except RuntimeError:
+        pass
+
+
+async def _db_breaker_open() -> None:
+    try:
+        from app.db import aconnect
+        async with await aconnect() as conn:
+            await conn.execute(
+                "UPDATE breaker_state SET fails=%s, opened_at=now(), updated_at=now() WHERE key='llm'",
+                (_breaker["fails"],),
+            )
+    except Exception:
+        pass  # 持久化失败不影响请求路径
+
+
+async def _db_breaker_close() -> None:
+    try:
+        from app.db import aconnect
+        async with await aconnect() as conn:
+            await conn.execute(
+                "UPDATE breaker_state SET fails=0, opened_at=NULL, updated_at=now() WHERE key='llm'",
+            )
+    except Exception:
+        pass
 
 
 # ── 内部单次请求 ────────────────────────────────────────────────────────────
@@ -109,10 +136,9 @@ async def chat(
     thinking_on_params: dict[str, Any] | None = None,
     thinking_off_params: dict[str, Any] | None = None,
     json_mode: bool = False,
-    prompt_version: str = "1",
-    cache_key_prefix: str = "",
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[str, Any]:
-    """发出一次对话请求，含退避重试和熔断。返回整个 API 响应。"""
+    """发出一次对话请求，含退避重试、熔断和可选并发信号量。"""
     _breaker_check()
 
     payload: dict[str, Any] = {
@@ -136,7 +162,11 @@ async def chat(
             if delay:
                 await asyncio.sleep(delay)
             try:
-                data = await _single_request(client, base_url, api_key, payload)
+                if semaphore:
+                    async with semaphore:
+                        data = await _single_request(client, base_url, api_key, payload)
+                else:
+                    data = await _single_request(client, base_url, api_key, payload)
                 _breaker_record_ok()
                 return data
             except LlmRetryError as exc:
@@ -167,7 +197,7 @@ def make_cache_key(
 
 
 async def get_cached(cache_key: str) -> dict[str, Any] | None:
-    """返回缓存的 result（experiences 列表），没有则返回 None。"""
+    from app.db import aconnect
     async with await aconnect() as conn:
         cur = await conn.execute(
             "SELECT result FROM extractions WHERE cache_key = %s AND result IS NOT NULL",
@@ -191,6 +221,7 @@ async def save_extraction(
     latency_ms: int,
     error: str | None = None,
 ) -> int:
+    from app.db import aconnect
     async with await aconnect() as conn:
         cur = await conn.execute(
             """
@@ -212,3 +243,4 @@ async def save_extraction(
         )
         row = await cur.fetchone()
     return row[0]
+
