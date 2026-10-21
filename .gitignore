@@ -1,0 +1,31 @@
+# 旧仓库参考拷贝（只读，不上传）
+legacy/
+
+# 环境变量与密钥（.env.example 只列变量名、不含值，可以提交）
+.env*
+!.env.example
+
+# 本地数据
+*.db
+data/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# 前端
+node_modules/
+dist/
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
+
+# Claude Code 本地设置
+.claude/settings.local.json

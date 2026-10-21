@@ -1,0 +1,39 @@
+/* 设计参数（PLAN §10.1，对齐参考页） */
+:root {
+  /* 页面与文字 */
+  --color-bg: #ffffff;
+  --color-text: #1d1d1f;
+  --color-text-secondary: #6e6e73;
+  --color-label: #515157;
+  --color-line: #e8e8ed;
+
+  /* 强调色：正向用品牌蓝，负向用对照红 */
+  --color-brand: #273cd9;
+  --color-nav-active: #434bff;
+  --color-negative: #a9323a;
+  --color-positive: var(--color-brand);
+
+  /* 标签 */
+  --tag-gray-bg: #f5f5f8;
+  --tag-gray-fg: #515157;
+  --tag-blue-bg: #f2f5fa;
+  --tag-blue-border: #dfe3f2;
+  --tag-blue-fg: #273cd9;
+
+  /* 字体与字号 */
+  --font-sans: "SF Pro Text", "SF Pro Display", MiSans, -apple-system, "PingFang SC", sans-serif;
+  --fs-h1: 32px;
+  --fs-section: 22px;
+  --fs-card-title: 20px;
+  --fs-body: 14px;
+  --fs-small: 13px;
+  --fs-tag: 12px;
+  --fs-meta: 11px;
+
+  /* 布局 */
+  --content-width: 1200px;
+  --topbar-height: 70px;
+  --radius-tag-gray: 3px;
+  --radius-tag-blue: 4px;
+  --radius-image: 8px;
+}

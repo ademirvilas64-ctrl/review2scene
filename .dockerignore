@@ -1,0 +1,14 @@
+.git
+.claude
+.venv
+.env*
+legacy
+data
+*.db
+docs
+tests
+web/node_modules
+web/dist
+**/__pycache__
+.pytest_cache
+.DS_Store
