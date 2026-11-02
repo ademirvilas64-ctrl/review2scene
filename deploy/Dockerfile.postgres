@@ -1,0 +1,5 @@
+# 官方 Postgres 镜像加启动排队，见 db-entrypoint.sh
+FROM docker.m.daocloud.io/library/postgres:16-bookworm
+COPY deploy/db-entrypoint.sh /usr/local/bin/r2s-db-entrypoint.sh
+ENTRYPOINT ["bash", "/usr/local/bin/r2s-db-entrypoint.sh"]
+CMD ["postgres"]

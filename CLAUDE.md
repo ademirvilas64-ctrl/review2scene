@@ -1,6 +1,6 @@
 # 口碑场景工坊（review2scene）
 
-团队自助平台：输入车型 → 抓取车主口碑 → 抽取四类体验与拆招引文 → 按智能座舱场景库的结构产出场景卡 → 溯源召回原文 → 导出入库。部署在公司 M豆 应用平台，公司网络或 VPN 下打开即用，不设登录；设置页凭管理员口令，小红书账号归属绑定它的浏览器（PLAN v4.6）。
+团队自助平台：输入车型 → 抓取车主口碑 → 抽取四类体验与拆招引文 → 按智能座舱场景库的结构产出场景卡 → 溯源召回原文 → 导出入库。部署在公司应用平台（mdou2，https://review2scene--mdou2.modelbest.co），公司网络或 VPN 下打开即用，不设登录；设置页凭管理员口令，小红书账号归属绑定它的浏览器（PLAN v4.6、v4.9）。
 
 ## 依据
 - `docs/PLAN.md` 是唯一依据。设计要变：先改 PLAN.md 并告诉用户，再改代码。
@@ -52,7 +52,6 @@
 - 飞书标签有增减：标签底表下载成 Excel 后 `uv run python -I app/tags_import.py <xlsx> app/vocab/feishu_tags.json`，提交生成的 JSON
 - 本地整套：`deploy/build_local.sh` 后 `docker compose -f deploy/compose.yaml --env-file .env up -d`，访问 http://127.0.0.1:8000
   - 仓库路径含中文，Docker 不能直接在这里构建；build_local.sh 会先把构建上下文复制到 /tmp
-- 部署到 M豆：`uv run python deploy/mdou.py deploy -c <组件ID>`（源码上传、云端构建；同一应用 5 分钟内不要重复触发）
-  - 组件、环境变量、端口、日志等子命令见 deploy/mdou.py 开头说明；组件清单见 deploy/MDOU.md
-  - M豆 凭据只从本机读取（MDOU_API_KEY 或 ~/.cursor/skills/mdou-deploy/.credentials.json），不进仓库
-  - 各组件的环境变量值放在本机 `.env.mdou.*`（已 gitignore）
+- 部署上线：`uv run python deploy/mdou2.py deploy`（上传、云端构建、发布，约 6 分钟）；状态：`uv run python deploy/mdou2.py status`
+  - 前提：appctl 已登录（7 天过期，`appctl auth login`）、装了 mdou2 部署技能；生产密钥在本机 `.env.mdou2`（已 gitignore，和开发用的 `.env` 是两套）
+  - 组件、平台的坑和首次搭建记录见 deploy/MDOU.md；旧的 M豆（deploy/mdou.py）已停用
