@@ -1,12 +1,15 @@
-"""Worker 主循环（M2）：任务调度 + 汽车之家采集 + 体验抽取，流水线边抓边抽。
+"""Worker 主循环：汽车之家采集 → 体验抽取 → 主题与场景单元 → 要点归并 → 写卡 → 与场景库比对。
 
-M2 新增：
-- 全局 LLM 并发信号量（llm_concurrency 参数）
-- 汽车之家全局限速（autohome_interval_ms 参数）
-- 研究状态自动跟踪（pending → running → done / failed）
-- 任务全部完成后自动更新研究状态
-
-任务队列用 Postgres SKIP LOCKED，支持多 worker 实例并发而不会抢锁。
+- 任务队列是 Postgres 任务表；领任务用一条 UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)，
+  多个 worker 实例同时领也不会领到同一个。
+- 采集任务和模型任务各有并发上限，有空位才领新任务：采集受汽车之家全局间隔约束，多领没用；
+  模型任务上限为 LLM 并发 × 2。两类分开领，抓取和抽取同时进行（边抓边抽）。
+- 续跑：每个 worker 定时写心跳；worker 重启或心跳停了，它手里"进行中"的任务放回队列。
+  本进程自己正在跑的任务不放：电脑休眠后容器时钟会跳一大截，醒来时连自己的心跳都显得过期，
+  不排除的话同一个任务会跑两份（第二份在"与场景库比对"之后写完，会把比对结果冲掉）。
+- 汽车之家风控、模型熔断、模型未配置：任务延后重试，不消耗重试次数（PLAN §8："暂停而不是放弃"），
+  原因写到研究的 error_summary，进度页能看到。
+- 一个研究的抓取和抽取都停下后，依次推进 theme_cell → points → write_card → relate，最后更新研究状态。
 """
 
 from __future__ import annotations
@@ -16,49 +19,102 @@ import json
 import logging
 import signal
 import socket
-from datetime import datetime, timezone
+import time
+from datetime import datetime
 
 import psycopg
 
-from app.db import aconnect, connect
+from app.db import aconnect
+from app.llm.client import BreakerOpen, LlmConfigError
 from app.llm.config import load as load_settings, param_int
-from app.sources.autohome import AutohomeClient, AutohomeBlocked
-from app.stages.extract import extract_review
+from app.llm.roles import RoleNotConfigured
+from app.scope import load_scope
+from app.sources.autohome import AutohomeBlocked, AutohomeClient
+from app.stages.cards import run_write_cards
+from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION, extract_review
+from app.stages.points import run_points
+from app.stages.relate import run_relate
+from app.stages.theme_cell import run_theme_cell
 from app.worker.semaphores import autohome_wait, configure as configure_sems, llm_semaphore
 
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL = 3
 MAX_ATTEMPTS = 3
+FETCH_INFLIGHT = 2
+REAP_EVERY = 30
+HEARTBEAT_EVERY = 10
+WORKER_ID = socket.gethostname()
+_RUNNING: set[int] = set()  # 本进程正在跑的任务 id
+
+FETCH_TYPES = ("fetch_list", "fetch_detail")
+MODEL_TYPES = ("extract", "theme_cell", "points", "write_card", "relate")
+STAGES = ("theme_cell", "points", "write_card", "relate")
+
+HEARTBEAT_DDL = """
+CREATE TABLE IF NOT EXISTS m0_heartbeat (
+    worker text PRIMARY KEY,
+    started_at timestamptz NOT NULL,
+    beat_at timestamptz NOT NULL,
+    beats bigint NOT NULL DEFAULT 1
+)
+"""
+# started_at 跟着进程走：同一个 worker 重启后 started_at 变新，旧进程领走的任务就能认出来
+HEARTBEAT_UPSERT = """
+INSERT INTO m0_heartbeat (worker, started_at, beat_at) VALUES (%s, %s, now())
+ON CONFLICT (worker) DO UPDATE
+  SET beat_at = now(), started_at = EXCLUDED.started_at, beats = m0_heartbeat.beats + 1
+"""
 
 
-async def _claim_task(conn: psycopg.AsyncConnection) -> dict | None:
+# ── 队列 ──────────────────────────────────────────────────────────────────────
+
+async def _claim_task(conn: psycopg.AsyncConnection, types: tuple[str, ...]) -> dict | None:
     cur = await conn.execute(
         """
-        SELECT id, study_id, series_id, task_type, payload, attempts
-        FROM tasks
-        WHERE status IN ('pending', 'retry') AND scheduled_at <= now()
-        ORDER BY scheduled_at
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
+        UPDATE tasks SET status='running', started_at=now(), claimed_by=%s
+        WHERE id = (
+            SELECT id FROM tasks
+            WHERE status IN ('pending', 'retry') AND scheduled_at <= now() AND task_type = ANY(%s)
+            ORDER BY CASE task_type WHEN 'fetch_list' THEN 1 ELSE 0 END, scheduled_at, id
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+        )
+        RETURNING id, study_id, series_id, task_type, payload, attempts
         """,
+        (WORKER_ID, list(types)),
     )
     row = await cur.fetchone()
     if row is None:
         return None
-    cols = ["id", "study_id", "series_id", "task_type", "payload", "attempts"]
-    task = dict(zip(cols, row))
-    # 标记为 running
-    await conn.execute(
-        "UPDATE tasks SET status='running', started_at=now() WHERE id=%s",
-        (task["id"],),
+    return dict(zip(["id", "study_id", "series_id", "task_type", "payload", "attempts"], row))
+
+
+async def _reap_orphans(conn: psycopg.AsyncConnection) -> None:
+    """把已经没人在跑的"进行中"任务放回队列：领它的 worker 重启了，或心跳停了超过 60 秒。本进程在跑的不算。"""
+    cur = await conn.execute(
+        """
+        UPDATE tasks t SET status='retry', scheduled_at=now(), claimed_by=NULL
+        WHERE t.status = 'running' AND NOT (t.id = ANY(%s)) AND (
+            t.claimed_by IS NULL AND t.started_at < now() - interval '10 minutes'
+            OR t.claimed_by IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM m0_heartbeat h
+                WHERE h.worker = t.claimed_by AND h.beat_at > now() - interval '60 seconds'
+                  AND h.started_at <= t.started_at
+            )
+        )
+        RETURNING id
+        """,
+        (list(_RUNNING),),
     )
-    return task
+    reaped = await cur.fetchall()
+    if reaped:
+        logger.info("放回队列 %d 个中断的任务（worker 重启或失联）", len(reaped))
 
 
 async def _mark_done(conn: psycopg.AsyncConnection, task_id: int) -> None:
     await conn.execute(
-        "UPDATE tasks SET status='done', finished_at=now(), attempts=attempts+1 WHERE id=%s",
+        "UPDATE tasks SET status='done', finished_at=now(), attempts=attempts+1, claimed_by=NULL WHERE id=%s",
         (task_id,),
     )
 
@@ -67,40 +123,78 @@ async def _mark_failed(conn: psycopg.AsyncConnection, task_id: int, attempts: in
     status = "failed" if attempts >= MAX_ATTEMPTS else "retry"
     backoff = min(2 ** attempts * 2, 120)
     await conn.execute(
-        "UPDATE tasks SET status=%s, last_error=%s, attempts=attempts+1, "
+        "UPDATE tasks SET status=%s, last_error=%s, attempts=attempts+1, claimed_by=NULL, "
         "scheduled_at=now() + make_interval(secs=>%s), finished_at=CASE WHEN %s='failed' THEN now() ELSE NULL END "
         "WHERE id=%s",
         (status, error, backoff, status, task_id),
     )
 
 
-async def _update_study_status(conn: psycopg.AsyncConnection, study_id: int) -> None:
-    """全部任务完成后把研究状态从 running 改为 done；有失败任务则改为 failed。"""
+async def _defer(conn: psycopg.AsyncConnection, task: dict, seconds: int, error: str, summary: str) -> None:
+    """延后重试，不消耗重试次数。"""
+    await conn.execute(
+        "UPDATE tasks SET status='retry', last_error=%s, claimed_by=NULL, "
+        "scheduled_at=now() + make_interval(secs=>%s) WHERE id=%s",
+        (error, seconds, task["id"]),
+    )
+    await conn.execute(
+        "UPDATE studies SET error_summary=%s, updated_at=now() WHERE id=%s", (summary, task["study_id"]),
+    )
+
+
+async def _advance(conn: psycopg.AsyncConnection, study_id: int) -> None:
+    """研究的任务都停下后推进下一阶段；全部阶段结束后更新研究状态。"""
     cur = await conn.execute(
         """
         SELECT
-          COUNT(*) FILTER (WHERE status NOT IN ('done','failed')) AS active,
-          COUNT(*) FILTER (WHERE status = 'failed') AS failed
-        FROM tasks WHERE study_id=%s
+          count(*) FILTER (WHERE status NOT IN ('done', 'failed')),
+          count(*) FILTER (WHERE task_type = 'theme_cell'),
+          count(*) FILTER (WHERE task_type = 'theme_cell' AND status = 'done'),
+          count(*) FILTER (WHERE task_type = 'points'),
+          count(*) FILTER (WHERE task_type = 'points' AND status = 'done'),
+          count(*) FILTER (WHERE task_type = 'write_card'),
+          count(*) FILTER (WHERE task_type = 'write_card' AND status = 'done'),
+          count(*) FILTER (WHERE task_type = 'relate'),
+          count(*) FILTER (WHERE task_type = ANY(%s) AND status = 'failed')
+        FROM tasks WHERE study_id = %s
         """,
-        (study_id,),
+        (list(STAGES), study_id),
     )
-    row = await cur.fetchone()
-    active, failed = row
-    if active == 0:
-        new_status = "failed" if failed > 0 else "done"
+    (active, has_theme, theme_done, has_points, points_done, has_card, card_done, has_relate,
+     stage_failed) = await cur.fetchone()
+    if active:
+        return
+
+    next_stage = None
+    if not has_theme:
+        next_stage = "theme_cell"
+    elif theme_done and not has_points:
+        next_stage = "points"
+    elif points_done and not has_card:
+        next_stage = "write_card"
+    elif card_done and not has_relate:
+        next_stage = "relate"
+    if next_stage:
         await conn.execute(
-            "UPDATE studies SET status=%s, updated_at=now() WHERE id=%s AND status='running'",
-            (new_status, study_id),
+            "INSERT INTO tasks (study_id, task_type, payload) VALUES (%s, %s, '{}') ON CONFLICT DO NOTHING",
+            (study_id, next_stage),
         )
-        logger.info("研究 %d → %s（active=%d failed=%d）", study_id, new_status, active, failed)
+        logger.info("研究 %d → 推进 %s", study_id, next_stage)
+        return
 
-
-async def _ensure_study_running(conn: psycopg.AsyncConnection, study_id: int) -> None:
+    cur = await conn.execute("SELECT card_count FROM studies WHERE id=%s", (study_id,))
+    (card_count,) = await cur.fetchone()
+    if stage_failed:
+        status, summary = "failed", "分析阶段多次失败，详见进度页的失败任务"
+    else:
+        # 没有要点达到出卡门槛时卡数为 0，但主题总览照样有内容，不算出错；原因写在写卡阶段的说明里
+        status, summary = "done", None
     await conn.execute(
-        "UPDATE studies SET status='running', updated_at=now() WHERE id=%s AND status='pending'",
-        (study_id,),
+        "UPDATE studies SET status=%s, error_summary=coalesce(%s, error_summary), updated_at=now() "
+        "WHERE id=%s AND status IN ('pending', 'running')",
+        (status, summary, study_id),
     )
+    logger.info("研究 %d → %s（%d 张卡）", study_id, status, card_count)
 
 
 # ── 任务处理器 ────────────────────────────────────────────────────────────────
@@ -111,64 +205,66 @@ async def _handle_fetch_list(conn: psycopg.AsyncConnection, task: dict, settings
     study_id: int = task["study_id"]
     page: int = payload.get("page", 1)
 
-    await _ensure_study_running(conn, study_id)
-
+    await conn.execute(
+        "UPDATE studies SET status='running', updated_at=now() WHERE id=%s AND status='pending'", (study_id,),
+    )
     cur = await conn.execute("SELECT autohome_id FROM series WHERE id=%s", (series_id,))
     row = await cur.fetchone()
     if not row:
         raise ValueError(f"series {series_id} 不存在")
-    ah_id: int = row[0]
 
-    # 全局限速等待（替代 AutohomeClient 内部的 sleep）
+    scope = await load_scope(conn, study_id)
+
     await autohome_wait()
     async with AutohomeClient(interval_ms=0, jitter_ms=0) as ah:
-        result = await ah.fetch_review_list_page(ah_id, page)
-
+        result = await ah.fetch_review_list_page(row[0], page)
     items = result.get("list") or []
     total_pages = result.get("pagecount") or 1
-    rowcount = result.get("rowcount") or 0
-
     await conn.execute(
-        "UPDATE series SET review_count=%s, fetched_at=now() WHERE id=%s",
-        (rowcount, series_id),
+        "UPDATE series SET review_count=%s, fetched_at=now() WHERE id=%s", (result.get("rowcount") or 0, series_id),
     )
 
     for item in items:
         show_id = item.get("showId") or item.get("show_id") or ""
         if not show_id:
             continue
-        cur2 = await conn.execute("SELECT 1 FROM reviews WHERE show_id=%s", (show_id,))
-        if await cur2.fetchone():
-            continue
-        cur3 = await conn.execute(
+        cur = await conn.execute(
             """
             INSERT INTO reviews
-              (autohome_id, series_id, show_id, spec_name, syear, post_time,
-               username, is_auth, distance, buy_price, bought_date,
-               ownership_period, score_list, helpful_count, view_count)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (show_id) DO NOTHING
-            RETURNING id
+              (autohome_id, series_id, show_id, spec_name, syear, post_time, username, author_id, is_auth,
+               distance, buy_price, bought_date, ownership_period, score_list, helpful_count, view_count)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (show_id) DO UPDATE SET author_id = coalesce(reviews.author_id, EXCLUDED.author_id)
+            RETURNING id, raw_html IS NOT NULL, post_time
             """,
             (
-                item.get("Koubeiid") or item.get("infoId") or 0,
-                series_id, show_id,
-                item.get("specname"), item.get("syear"), item.get("posttime"),
-                item.get("username"), item.get("isauth") == "1",
-                item.get("distance"), item.get("buyprice"), item.get("boughtDate"),
-                item.get("carOwnershipPeriod"),
+                item.get("Koubeiid") or item.get("infoId") or 0, series_id, show_id,
+                item.get("specname"), item.get("syear"), item.get("posttime"), item.get("username"),
+                str(item["userid"]) if item.get("userid") else None, str(item.get("isauth")) == "1",
+                item.get("distance"), item.get("buyprice"), item.get("boughtDate"), item.get("carOwnershipPeriod"),
                 json.dumps(item.get("scoreList"), ensure_ascii=False) if item.get("scoreList") else None,
                 item.get("helpfulcount"), item.get("viewcount"),
             ),
         )
-        row3 = await cur3.fetchone()
-        if row3:
-            review_id = row3[0]
-            await conn.execute(
-                "INSERT INTO tasks (study_id, series_id, task_type, payload) VALUES (%s,%s,%s,%s)",
-                (study_id, series_id, "fetch_detail",
-                 json.dumps({"review_id": review_id, "show_id": show_id})),
+        review_id, has_html, post_time = await cur.fetchone()
+        # 时间范围外的只记列表信息，不抓详情、不抽取（PLAN §5.1）。列表不按时间排，所以仍要翻完
+        if scope and not scope.contains(post_time):
+            continue
+        # 同一款车抓过的口碑大家共用：已有原文的只补抽取（换了 prompt 版本时），没有原文的才抓详情
+        if has_html:
+            cur = await conn.execute(
+                "SELECT 1 FROM extractions WHERE review_id=%s AND prompt_version=%s AND result IS NOT NULL",
+                (review_id, EXTRACT_VERSION),
             )
+            if await cur.fetchone():
+                continue
+            task_type = "extract"
+        else:
+            task_type = "fetch_detail"
+        await conn.execute(
+            "INSERT INTO tasks (study_id, series_id, task_type, payload) VALUES (%s,%s,%s,%s)",
+            (study_id, series_id, task_type, json.dumps({"review_id": review_id, "show_id": show_id})),
+        )
 
     if page < total_pages:
         await conn.execute(
@@ -180,142 +276,192 @@ async def _handle_fetch_list(conn: psycopg.AsyncConnection, task: dict, settings
 async def _handle_fetch_detail(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
     payload = task["payload"] or {}
     review_id: int = payload["review_id"]
-    show_id: str = payload["show_id"]
 
     await autohome_wait()
     async with AutohomeClient(interval_ms=0, jitter_ms=0) as ah:
-        raw_html, sections = await ah.fetch_review_detail(show_id)
+        raw_html, sections = await ah.fetch_review_detail(payload["show_id"])
 
-    await conn.execute(
-        "UPDATE reviews SET raw_html=%s, sections=%s, fetched_at=now() WHERE id=%s",
-        (raw_html, json.dumps(sections, ensure_ascii=False), review_id),
-    )
-    # 边抓边抽
-    await conn.execute(
-        "INSERT INTO tasks (study_id, series_id, task_type, payload) VALUES (%s,%s,%s,%s) "
-        "ON CONFLICT DO NOTHING",
-        (task["study_id"], task["series_id"], "extract",
-         json.dumps({"review_id": review_id})),
-    )
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE reviews SET raw_html=%s, fetched_at=now() WHERE id=%s", (raw_html, review_id),
+        )
+        await conn.execute("DELETE FROM review_sections WHERE review_id=%s", (review_id,))
+        async with conn.cursor() as cur:
+            await cur.executemany(
+                "INSERT INTO review_sections (review_id, seq, name, score, note, body) VALUES (%s,%s,%s,%s,%s,%s)",
+                [(review_id, seq, s["name"], s["score"], s["note"], s["body"]) for seq, s in enumerate(sections)],
+            )
+    if sections:  # 边抓边抽
+        await conn.execute(
+            "INSERT INTO tasks (study_id, series_id, task_type, payload) VALUES (%s,%s,%s,%s)",
+            (task["study_id"], task["series_id"], "extract", json.dumps({"review_id": review_id})),
+        )
 
 
 async def _handle_extract(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
-    payload = task["payload"] or {}
-    review_id: int = payload["review_id"]
-
+    review_id: int = (task["payload"] or {})["review_id"]
     cur = await conn.execute(
-        "SELECT sections, spec_name, syear, post_time, username, distance, buy_price FROM reviews WHERE id=%s",
+        "SELECT seq, name, score, note, body FROM review_sections WHERE review_id=%s ORDER BY seq", (review_id,),
+    )
+    sections = [dict(zip(["seq", "name", "score", "note", "body"], r)) for r in await cur.fetchall()]
+    if not sections:
+        raise ValueError(f"口碑 {review_id} 没有可解析的分段")
+    cur = await conn.execute(
+        "SELECT r.spec_name, r.syear, r.post_time, r.distance, r.buy_price, s.name "
+        "FROM reviews r JOIN series s ON s.id = r.series_id WHERE r.id=%s",
         (review_id,),
     )
-    row = await cur.fetchone()
-    if not row:
-        raise ValueError(f"review {review_id} 不存在")
-    sections_raw, spec_name, syear, post_time, username, distance, buy_price = row
-    sections = sections_raw if isinstance(sections_raw, dict) else json.loads(sections_raw or "{}")
+    spec_name, syear, post_time, distance, buy_price, series_name = await cur.fetchone()
     meta = {
-        "spec_name": spec_name, "syear": syear,
-        "post_time": str(post_time) if post_time else None,
-        "username": username, "distance": distance, "buy_price": buy_price,
+        "series": series_name, "spec_name": spec_name, "syear": syear,
+        "post_time": str(post_time) if post_time else None, "distance": distance, "buy_price": buy_price,
     }
+    await extract_review(review_id=review_id, sections=sections, meta=meta, settings=settings,
+                         semaphore=llm_semaphore())
 
-    role_cfg = settings.roles.get("extract")
-    if not role_cfg or not role_cfg.primary:
-        raise RuntimeError("未配置 extract 角色的模型，请先在设置页填写")
 
-    # LLM 全局并发控制
-    async with llm_semaphore():
-        experiences, error = await extract_review(
-            review_id=review_id, sections=sections, meta=meta,
-            model_cfg=role_cfg.primary,
-        )
+async def _handle_theme_cell(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_theme_cell(task["study_id"], settings, llm_semaphore())
 
-    if error and not experiences:
-        raise RuntimeError(error)
+
+async def _handle_points(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_points(task["study_id"], settings, llm_semaphore())
+
+
+async def _handle_write_card(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_write_cards(task["study_id"], settings, llm_semaphore())
+
+
+async def _handle_relate(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_relate(task["study_id"])
 
 
 _HANDLERS = {
     "fetch_list": _handle_fetch_list,
     "fetch_detail": _handle_fetch_detail,
     "extract": _handle_extract,
+    "theme_cell": _handle_theme_cell,
+    "points": _handle_points,
+    "write_card": _handle_write_card,
+    "relate": _handle_relate,
 }
 
 
 async def _run_one(task: dict) -> None:
+    _RUNNING.add(task["id"])
+    try:
+        await _run_task(task)
+    finally:
+        _RUNNING.discard(task["id"])
+
+
+async def _run_task(task: dict) -> None:
     settings = await load_settings()
     configure_sems(settings.params)
-
     handler = _HANDLERS.get(task["task_type"])
-    if not handler:
-        logger.warning("未知任务类型：%s", task["task_type"])
-        return
-
     async with await aconnect() as conn:
+        if not handler:
+            await _mark_failed(conn, task["id"], MAX_ATTEMPTS, f"未知任务类型：{task['task_type']}")
+            return
         try:
             await handler(conn, task, settings)
             await _mark_done(conn, task["id"])
-            await _update_study_status(conn, task["study_id"])
+            await conn.execute(
+                "UPDATE studies SET error_summary=NULL WHERE id=%s AND error_summary IS NOT NULL AND status='running'",
+                (task["study_id"],),
+            )
         except AutohomeBlocked as exc:
-            # 风控拦截：记录错误但不消耗重试次数，等待后重试
-            error_msg = str(exc)[:500]
-            logger.warning("汽车之家风控拦截：%s，任务 %d 延后 120 秒重试", error_msg, task["id"])
-            await conn.execute(
-                "UPDATE tasks SET status='retry', last_error=%s, "
-                "scheduled_at=now() + interval '120 seconds' WHERE id=%s",
-                (error_msg, task["id"]),
-            )
-            await conn.execute(
-                "UPDATE studies SET error_summary=%s, updated_at=now() WHERE id=%s",
-                (f"汽车之家采集暂停：{error_msg}", task["study_id"]),
-            )
+            msg = str(exc)[:500]
+            logger.warning("汽车之家风控拦截：%s，任务 %d 延后 120 秒重试", msg, task["id"])
+            await _defer(conn, task, 120, msg, f"汽车之家采集暂停：{msg}")
+        except BreakerOpen as exc:
+            await _defer(conn, task, 60, str(exc)[:500], "模型服务连续出错，暂停 1 分钟后自动继续")
+        except RoleNotConfigured as exc:
+            await _defer(conn, task, 60, str(exc)[:500], f"{exc}（填好后会自动继续）")
+        except LlmConfigError as exc:
+            # Key、地址、模型名不对时重试没用：不耗重试次数，等管理员改好设置自动继续
+            await _defer(conn, task, 60, str(exc)[:500],
+                         f"模型服务拒绝了请求（{str(exc)[:120]}），请到设置页检查后会自动继续")
         except Exception as exc:
             attempts = (task.get("attempts") or 0) + 1
-            error_msg = f"{type(exc).__name__}: {exc}"[:500]
-            logger.warning(
-                "任务 %d (%s) 失败（第 %d 次）：%s",
-                task["id"], task["task_type"], attempts, error_msg,
-            )
-            await _mark_failed(conn, task["id"], attempts, error_msg)
-            await _update_study_status(conn, task["study_id"])
+            msg = f"{type(exc).__name__}: {exc}"[:500]
+            logger.warning("任务 %d (%s) 失败（第 %d 次）：%s", task["id"], task["task_type"], attempts, msg)
+            await _mark_failed(conn, task["id"], attempts, msg)
+        await _advance(conn, task["study_id"])
 
 
 # ── 主循环 ────────────────────────────────────────────────────────────────────
 
 async def _loop(stop: asyncio.Event) -> None:
+    fetching: set[asyncio.Task] = set()
+    modeling: set[asyncio.Task] = set()
+    last_reap = 0.0
     while not stop.is_set():
         try:
+            settings = await load_settings()
+            configure_sems(settings.params)
+            model_cap = max(4, 2 * param_int(settings.params, "llm_concurrency", 6))
+            claimed = False
             async with await aconnect() as conn:
-                task = await _claim_task(conn)
-            if task:
-                # 不 await，让多个任务并发（受信号量约束）
-                asyncio.create_task(_run_one(task))
-            else:
-                await asyncio.sleep(POLL_INTERVAL)
+                if time.monotonic() - last_reap > REAP_EVERY:
+                    await _reap_orphans(conn)
+                    last_reap = time.monotonic()
+                for pool, cap, types in ((modeling, model_cap, MODEL_TYPES), (fetching, FETCH_INFLIGHT, FETCH_TYPES)):
+                    if len(pool) >= cap:
+                        continue
+                    task = await _claim_task(conn, types)
+                    if task:
+                        t = asyncio.create_task(_run_one(task))
+                        pool.add(t)
+                        t.add_done_callback(pool.discard)
+                        claimed = True
+            if not claimed:
+                busy = fetching | modeling
+                if busy:
+                    await asyncio.wait(busy, timeout=POLL_INTERVAL, return_when=asyncio.FIRST_COMPLETED)
+                else:
+                    await asyncio.sleep(POLL_INTERVAL)
         except Exception:
             logger.exception("worker 主循环异常，等待后继续")
             await asyncio.sleep(POLL_INTERVAL)
+    # 停机：给在跑的任务一点时间收尾；没做完的下次启动时会被放回队列
+    pending = fetching | modeling
+    if pending:
+        await asyncio.wait(pending, timeout=20)
 
 
-async def _heartbeat(stop: asyncio.Event) -> None:
-    from app.worker.main import HEARTBEAT_DDL, HEARTBEAT_UPSERT
-    worker_id = socket.gethostname()
-    started_at = datetime.now(timezone.utc)
+async def _heartbeat(stop: asyncio.Event, ready: asyncio.Event) -> None:
+    started_at: datetime | None = None  # 进程启动时刻，取数据库时钟，和任务的 started_at 同一个钟
     while not stop.is_set():
         try:
             async with await aconnect() as conn:
                 await conn.execute(HEARTBEAT_DDL)
-                await conn.execute(HEARTBEAT_UPSERT, (worker_id, started_at))
+                if started_at is None:
+                    cur = await conn.execute("SELECT now()")
+                    (started_at,) = await cur.fetchone()
+                await conn.execute(HEARTBEAT_UPSERT, (WORKER_ID, started_at))
+            ready.set()
         except Exception:
+            logger.warning("写心跳失败", exc_info=True)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=HEARTBEAT_EVERY)
+        except asyncio.TimeoutError:
             pass
-        await asyncio.sleep(10)
 
 
 def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    stop = asyncio.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
 
     async def main() -> None:
-        await asyncio.gather(_loop(stop), _heartbeat(stop))
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop.set)
+        # 第一次心跳写成功后才领任务：清理中断任务时靠心跳里的启动时刻区分新旧进程
+        ready = asyncio.Event()
+        hb = asyncio.create_task(_heartbeat(stop, ready))
+        await ready.wait()
+        await _loop(stop)
+        await hb
 
     asyncio.run(main())

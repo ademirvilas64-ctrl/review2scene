@@ -7,9 +7,13 @@ type Study = {
   short_id: string;
   initiator: string | null;
   series_ids: number[];
+  series: string[];
   sources: string[];
   status: string;
+  card_count: number;
+  error_summary: string | null;
   created_at: string;
+  review_range: string;
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -47,8 +51,10 @@ export default function StudyListPage() {
           <thead>
             <tr>
               <th>编号</th>
+              <th>车型</th>
+              <th>口碑范围</th>
               <th>发起人</th>
-              <th>来源</th>
+              <th>场景卡</th>
               <th>状态</th>
               <th>时间</th>
             </tr>
@@ -57,9 +63,14 @@ export default function StudyListPage() {
             {studies.map((s) => (
               <tr key={s.id}>
                 <td><Link to={`/studies/${s.id}`}>{s.short_id}</Link></td>
+                <td>{s.series.join("、")}</td>
+                <td className="meta">{s.review_range}</td>
                 <td>{s.initiator || "—"}</td>
-                <td>{s.sources.join("、")}</td>
-                <td><span className={s.status === "failed" ? "fail" : s.status === "done" ? "pass" : ""}>{STATUS_LABEL[s.status] ?? s.status}</span></td>
+                <td>{s.card_count > 0 ? <Link to={`/studies/${s.id}/cards`}>{s.card_count} 张</Link> : "—"}</td>
+                <td>
+                  <span className={s.status === "failed" ? "fail" : s.status === "done" ? "pass" : ""}>{STATUS_LABEL[s.status] ?? s.status}</span>
+                  {s.error_summary && <div className="meta">{s.error_summary}</div>}
+                </td>
                 <td className="meta">{new Date(s.created_at).toLocaleString("zh-CN")}</td>
               </tr>
             ))}

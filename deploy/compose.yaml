@@ -6,6 +6,8 @@ name: review2scene
 
 x-app-env: &app-env
   DATABASE_URL: postgresql://r2s:${POSTGRES_PASSWORD:?在 .env 中设置 POSTGRES_PASSWORD}@db:5432/r2s
+  # web 存模型 Key 时加密、worker 调模型时解密，两边要用同一个主密钥
+  MODEL_SECRET_KEY: ${MODEL_SECRET_KEY:?在 .env 中设置 MODEL_SECRET_KEY}
 
 services:
   db:
@@ -29,6 +31,7 @@ services:
     environment:
       <<: *app-env
       APP_ROLE: web
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?在 .env 中设置 ADMIN_TOKEN}
       PROBE_TOKEN: ${PROBE_TOKEN:?在 .env 中设置 PROBE_TOKEN}
       XHS_MCP_URL: http://xhs:18060
       XHS_MCP_TOKEN: ${XHS_MCP_TOKEN:-}

@@ -9,6 +9,16 @@ type Candidate = {
   review_count?: number;
 };
 
+// 口碑时间范围（PLAN §5.1）：0 表示全部
+const RANGE_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8];
+const DEFAULT_YEARS = 3;
+
+function sinceText(years: number): string {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() - years);
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
 export default function NewStudyPage() {
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -16,6 +26,7 @@ export default function NewStudyPage() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selected, setSelected] = useState<Candidate[]>([]);
   const [initiator, setInitiator] = useState("");
+  const [years, setYears] = useState(DEFAULT_YEARS);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -58,8 +69,10 @@ export default function NewStudyPage() {
           series_ids: selected.map((s) => s.seriesid),
           autohome_ids: selected.map((s) => s.seriesid),
           names: selected.map((s) => s.seriesname),
+          brands: selected.map((s) => s.brand || ""),
           sources: ["autohome"],
           initiator: initiator.trim() || null,
+          review_years: years,
         },
       });
       navigate(`/studies/${result.id}`);
@@ -95,17 +108,18 @@ export default function NewStudyPage() {
         {candidates.length > 0 && (
           <table className="result-table">
             <thead>
-              <tr><th /><th>车系</th><th>品牌</th><th>汽车之家口碑</th></tr>
+              <tr><th /><th>车系</th><th>品牌</th><th>本平台已有口碑</th></tr>
             </thead>
             <tbody>
               {candidates.map((c) => {
                 const checked = selected.some((s) => s.seriesid === c.seriesid);
                 return (
                   <tr key={c.seriesid} onClick={() => toggle(c)} style={{ cursor: "pointer" }} className={checked ? "highlight-row" : ""}>
-                    <td><input type="checkbox" checked={checked} onChange={() => toggle(c)} /></td>
+                    {/* 点勾选框时别再冒泡到整行，否则选了又被行的点击取消 */}
+                    <td><input type="checkbox" checked={checked} onChange={() => toggle(c)} onClick={(e) => e.stopPropagation()} /></td>
                     <td>{c.seriesname}</td>
                     <td>{c.brand}</td>
-                    <td>{c.review_count ?? "—"} 条</td>
+                    <td>{c.review_count ? `已抓过 ${c.review_count} 条` : "—"}</td>
                   </tr>
                 );
               })}
@@ -119,6 +133,19 @@ export default function NewStudyPage() {
           <h2>第二步：确认并提交</h2>
           <p className="hint">已选 {selected.length} 款车型：{selected.map((s) => s.seriesname).join("、")}</p>
           <form onSubmit={handleSubmit} className="form-grid" style={{ maxWidth: 480, marginTop: 12 }}>
+            <label htmlFor="review-years">口碑时间范围</label>
+            <div>
+              <select id="review-years" value={years} onChange={(e) => setYears(Number(e.target.value))}>
+                <option value={0}>全部</option>
+                {RANGE_OPTIONS.map((n) => (
+                  <option key={n} value={n}>近 {n} 年</option>
+                ))}
+              </select>
+              <p className="meta">
+                {years ? `只用 ${sinceText(years)} 以后发表的口碑。` : "用这款车的全部口碑。"}
+                口碑列表仍会翻完，但范围外的口碑不打开详情、不交给模型。
+              </p>
+            </div>
             <label htmlFor="initiator">发起人（选填）</label>
             <input
               id="initiator"

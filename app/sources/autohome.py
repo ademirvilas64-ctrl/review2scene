@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import html as html_mod
 import json
 import logging
 import random
@@ -26,11 +27,6 @@ UA = (
 SEARCH_URL = "https://sou.api.autohome.com.cn/v1/search"
 LIST_URL = "https://koubeiipv6.app.autohome.com.cn/pc/series/list"
 DETAIL_URL = "https://k.autohome.com.cn/detail/view_{show_id}.html"
-
-SECTION_TITLES = [
-    "最满意", "最不满意", "空间", "驾驶感受", "续航",
-    "外观", "内饰", "性价比", "智能化", "配置", "舒适性", "油耗", "电耗", "追加口碑",
-]
 
 # 识别验证码 / 拦截页的关键词
 BLOCK_SIGNALS = ["safety.autohome.com.cn", "验证码", "captcha"]
@@ -168,47 +164,78 @@ class AutohomeClient:
 
     # ── 口碑详情 HTML 解析 ─────────────────────────────────────────────────
 
-    async def fetch_review_detail(self, show_id: str) -> tuple[str, dict[str, Any]]:
-        """返回 (raw_html, sections)；sections = {段名: {text, score}}。"""
+    async def fetch_review_detail(self, show_id: str) -> tuple[str, list[dict[str, Any]]]:
+        """返回 (raw_html, sections)；sections 按页面原始顺序排列，见 parse_sections。"""
         await self._pause()
         url = DETAIL_URL.format(show_id=show_id)
         _, html = await self._get(url, referer="https://k.autohome.com.cn/")
-        sections = self._parse_sections(html)
+        html = html.replace("\x00", "")  # 个别页面含 NUL 字符，Postgres 的 text 存不了
+        sections = parse_sections(html)
+        if not sections:
+            logger.warning("口碑 %s 没有解析出分段，页面结构可能变了", show_id)
         return html, sections
 
-    @staticmethod
-    def _parse_sections(html: str) -> dict[str, Any]:
-        """从服务端渲染的详情页里解析分段正文和分数。"""
-        # 去掉 script / style
-        clean = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html, flags=re.S)
-        plain = re.sub(r"<[^>]+>", "\n", clean)
-        import html as html_mod
-        plain = html_mod.unescape(plain)
-        lines = [ln.strip() for ln in plain.split("\n") if ln.strip()]
 
-        sections: dict[str, Any] = {}
-        i = 0
-        while i < len(lines):
-            title = lines[i]
-            if title in SECTION_TITLES:
-                score: int | None = None
-                text_parts: list[str] = []
-                j = i + 1
-                while j < len(lines) and lines[j] not in SECTION_TITLES:
-                    tok = lines[j]
-                    # 汽车之家分段里紧跟在标题后的纯数字是维度分（1-5）
-                    if score is None and re.fullmatch(r"[1-5]", tok) and not text_parts:
-                        score = int(tok)
-                    else:
-                        text_parts.append(tok)
-                    j += 1
-                text = " ".join(text_parts).strip()
-                if text:
-                    sections[title] = {"text": text, "score": score}
-                i = j
-            else:
-                i += 1
-        return sections
+# ── 口碑详情 HTML 解析 ─────────────────────────────────────────────────────────
+
+# 页面里标签内的空白并不规整（实测有 `<div  class="kb-conplus">`），正则都按空白宽松匹配。
+# 正文分段：<div class="space kb-item"> 里第一个元素是 <h1>标题 [星级 <span class="star-num">分</span>]</h1>，
+# 紧跟 <p class="kb-item-msg">正文</p>。只认这个容器：页面下方"相关车系推荐"之类也有 <h1> 和同名段落。
+_MSG_OPEN = r'<p\s+class="kb-item-msg"\s*>'
+# 标题部分不许跨过 </h1>：否则别处的 <h1>（例如脚本字符串里的）会一路连到后面真正的分段
+_SECTION_RE = re.compile(
+    r'<div\s+class="[^"]*\bkb-item\b[^"]*"\s*>\s*<h1\s*>(?P<head>(?:(?!</h1>).)*)</h1>\s*'
+    + _MSG_OPEN + r"(?P<body>.*?)</p>",
+    re.S,
+)
+# 追加口碑：<div class="kb-conplus"> … <span>购车1年2个月后追加口碑 | 2026-08-29</span> … <p class="kb-item-msg">
+_APPEND_START_RE = re.compile(r'<div\s+class="kb-conplus"\s*>')
+_APPEND_HEAD_RE = re.compile(r"<span\s*>(?P<head>[^<]*追加口碑[^<]*)</span>")
+_MSG_RE = re.compile(_MSG_OPEN + r"(?P<body>.*?)</p>", re.S)
+_SCORE_RE = re.compile(r'class="star-num"\s*>\s*([1-5])\s*<')
+
+
+def _plain(fragment: str) -> str:
+    text = html_mod.unescape(re.sub(r"<[^>]+>", "", fragment))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [ln.rstrip() for ln in text.split("\n")]
+    return "\n".join(lines).strip()
+
+
+def parse_sections(html: str) -> list[dict[str, Any]]:
+    """按页面原始顺序解析口碑分段：[{name, score, body, note}]。
+
+    只认分段的固定结构，不在全文里找标题词（页面别处的"QQ 空间"分享按钮之类会被误认）。
+    追加口碑单独成段，name 为"追加口碑"，note 保留"购车1年2个月后追加口碑 | 2026-08-29"。
+    """
+    sections: list[dict[str, Any]] = []
+    for m in _SECTION_RE.finditer(html):
+        head = m.group("head")
+        name = _plain(head.split("<", 1)[0])
+        body = _plain(m.group("body"))
+        if not name or not body:
+            continue
+        score_m = _SCORE_RE.search(head)
+        sections.append({
+            "name": name,
+            "score": int(score_m.group(1)) if score_m else None,
+            "body": body,
+            "note": None,
+        })
+    starts = [m.start() for m in _APPEND_START_RE.finditer(html)]
+    for i, start in enumerate(starts):
+        block = html[start: starts[i + 1] if i + 1 < len(starts) else len(html)]
+        head_m = _APPEND_HEAD_RE.search(block)
+        msg = _MSG_RE.search(block)  # 每次追加只有一段正文；只取第一段，免得把页面后面的内容带进来
+        body = _plain(msg.group("body")) if msg else ""
+        if body:
+            sections.append({
+                "name": "追加口碑",
+                "score": None,
+                "body": body,
+                "note": _plain(head_m.group("head")) if head_m else None,
+            })
+    return sections
 
 
 # ── 便利函数（供 stages 里使用）─────────────────────────────────────────────

@@ -6,14 +6,20 @@
 
 from __future__ import annotations
 
+import json
 import secrets
+import time
 from typing import Any
+from urllib.parse import unquote
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, SecretStr
 
 from app.config import get_settings
 from app.db import aconnect
+from app.llm.client import CONFIG_HINTS, chat_endpoint, deep_merge, sanitize
 from app.llm.config import invalidate
 from app.llm.crypto import decrypt, encrypt
 
@@ -26,11 +32,19 @@ def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
     token = get_settings().admin_token
     if not token:
         raise HTTPException(status_code=503, detail="未设置 ADMIN_TOKEN，设置页不可用")
-    if not x_admin_token or not secrets.compare_digest(x_admin_token.encode(), token.encode()):
+    # 前端按 URI 编码发送（请求头放不了中文），这里解码后再比对
+    given = unquote(x_admin_token or "")
+    if not given or not secrets.compare_digest(given.encode(), token.encode()):
         raise HTTPException(status_code=401, detail="管理员口令不正确")
 
 
 AdminDep = Depends(require_admin)
+
+
+@router.get("/check", dependencies=[AdminDep])
+async def check_admin() -> dict:
+    """保存口令时先核对一次，口令不对当场提示，不用等到添加服务时才发现。"""
+    return {"ok": True}
 
 
 # ── 模型服务 ───────────────────────────────────────────────────────────────────
@@ -42,9 +56,10 @@ class ServiceIn(BaseModel):
 
 
 class ServiceUpdate(BaseModel):
-    name: str | None = None
-    base_url: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    base_url: str | None = Field(default=None, min_length=1)
     api_key: SecretStr | None = None
+    is_active: bool | None = None
 
 
 def _mask_key(enc: str) -> str:
@@ -87,9 +102,11 @@ async def update_service(sid: int, body: ServiceUpdate) -> dict:
             await conn.execute("UPDATE model_services SET name=%s WHERE id=%s", (body.name, sid))
         if body.base_url is not None:
             await conn.execute("UPDATE model_services SET base_url=%s WHERE id=%s", (body.base_url, sid))
-        if body.api_key is not None:
+        if body.api_key is not None and body.api_key.get_secret_value():
             enc = encrypt(body.api_key.get_secret_value())
             await conn.execute("UPDATE model_services SET api_key_enc=%s WHERE id=%s", (enc, sid))
+        if body.is_active is not None:
+            await conn.execute("UPDATE model_services SET is_active=%s WHERE id=%s", (body.is_active, sid))
     invalidate()
     return {"ok": True}
 
@@ -112,6 +129,11 @@ class ModelIn(BaseModel):
     json_mode: bool = True
 
 
+def _jsonb(value: dict[str, Any] | None) -> Jsonb | None:
+    # psycopg 不会自动把 dict 转成 jsonb，直接传会报 "cannot adapt type 'dict'"
+    return Jsonb(value) if value is not None else None
+
+
 @router.get("/models")
 async def list_models() -> list[dict]:
     async with await aconnect() as conn:
@@ -132,12 +154,120 @@ async def create_model(body: ModelIn) -> dict:
         cur = await conn.execute(
             "INSERT INTO model_configs (service_id, model_name, thinking_on, thinking_off, json_mode) "
             "VALUES (%s,%s,%s,%s,%s) RETURNING id",
-            (body.service_id, body.model_name,
-             body.thinking_on, body.thinking_off, body.json_mode),
+            (body.service_id, body.model_name, _jsonb(body.thinking_on), _jsonb(body.thinking_off), body.json_mode),
         )
         row = await cur.fetchone()
     invalidate()
     return {"id": row[0]}
+
+
+class ModelUpdate(BaseModel):
+    model_name: str | None = Field(default=None, min_length=1, max_length=120)
+    thinking_on: dict[str, Any] | None = None
+    thinking_off: dict[str, Any] | None = None
+    json_mode: bool | None = None
+    is_active: bool | None = None
+
+
+@router.patch("/models/{mid}", dependencies=[AdminDep])
+async def update_model(mid: int, body: ModelUpdate) -> dict:
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        return {"ok": True}
+    sets, args = [], []
+    for col, val in fields.items():
+        sets.append(f"{col}=%s")
+        args.append(_jsonb(val) if col in ("thinking_on", "thinking_off") else val)
+    async with await aconnect() as conn:
+        await conn.execute(f"UPDATE model_configs SET {', '.join(sets)} WHERE id=%s", (*args, mid))
+    invalidate()
+    return {"ok": True}
+
+
+# ── 测试连接（PLAN §8.1）──────────────────────────────────────────────────────
+
+TEST_JSON_PROMPT = '只返回这个 JSON 对象，不要输出其他内容：{"ok": true, "n": 3}'
+TEST_THINK_PROMPT = "15 和 27 的最小公倍数是多少？只回答一个数字。"
+
+
+async def _try(client: httpx.AsyncClient, endpoint: str, key: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """发一次请求，不重试：测试连接要的是马上知道通不通。"""
+    started = time.perf_counter()
+    try:
+        resp = await client.post(endpoint, json=payload, headers={"Authorization": f"Bearer {key}"})
+    except httpx.TimeoutException:
+        return {"error": "等了 60 秒没有响应", "ms": round((time.perf_counter() - started) * 1000)}
+    except httpx.HTTPError as exc:
+        return {"error": sanitize(f"连不上：{type(exc).__name__} {exc}", key, 200)}
+    ms = round((time.perf_counter() - started) * 1000)
+    if resp.status_code != 200:
+        hint = CONFIG_HINTS.get(resp.status_code, "")
+        return {"error": f"HTTP {resp.status_code} {hint}：{sanitize(resp.text, key, 200)}", "ms": ms}
+    try:
+        msg = (resp.json().get("choices") or [{}])[0].get("message") or {}
+    except (ValueError, AttributeError):
+        return {"error": f"返回的不是 OpenAI 兼容格式：{sanitize(resp.text, key, 200)}", "ms": ms}
+    return {"ms": ms, "content": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or ""}
+
+
+@router.post("/models/{mid}/test", dependencies=[AdminDep])
+async def test_model(mid: int) -> dict:
+    """用这个模型当前存的配置发两次最小请求：关思考 + JSON 模式一次、开思考一次。"""
+    async with await aconnect() as conn:
+        cur = await conn.execute(
+            "SELECT m.model_name, m.thinking_on, m.thinking_off, m.json_mode, s.base_url, s.api_key_enc "
+            "FROM model_configs m JOIN model_services s ON s.id = m.service_id WHERE m.id=%s",
+            (mid,),
+        )
+        row = await cur.fetchone()
+    if not row:
+        raise HTTPException(404, "模型不存在")
+    name, t_on, t_off, json_mode, base_url, key_enc = row
+    try:
+        key = decrypt(key_enc)
+    except Exception:
+        raise HTTPException(400, "存的 Key 解不开：主密钥（MODEL_SECRET_KEY）换过了，请到「模型服务」重新填写 Key")
+    endpoint = chat_endpoint(base_url)
+    checks: list[dict[str, Any]] = []
+
+    off: dict[str, Any] = {"model": name, "temperature": 0, "max_tokens": 200,
+                           "messages": [{"role": "user", "content": TEST_JSON_PROMPT}]}
+    if json_mode:
+        off["response_format"] = {"type": "json_object"}
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await _try(client, endpoint, key, deep_merge(off, t_off or {}))
+        if "error" in r:
+            checks.append({"name": "连通", "pass": False, "note": r["error"]})
+            return {"model": name, "endpoint": endpoint, "checks": checks}
+        checks.append({"name": "连通", "pass": True, "note": f"耗时 {r['ms']} ms"})
+        checks.append({
+            "name": "关闭思考", "pass": not r["reasoning"],
+            "note": "按「关闭思考参数」请求，没有返回思考内容" if not r["reasoning"]
+            else "返回里仍有思考内容：「关闭思考参数」的写法这个网关不认，抽取会变慢、更容易截断",
+        })
+        try:
+            parsed = json.loads(r["content"].strip().removeprefix("```json").removesuffix("```").strip())
+            ok = isinstance(parsed, dict) and parsed.get("ok") is True
+        except ValueError:
+            ok = False
+        checks.append({
+            "name": "JSON 输出", "pass": ok,
+            "note": ("JSON 模式" if json_mode else "未开 JSON 模式，靠提示词") + ("，输出可以直接解析" if ok
+                    else f"，输出不是要求的 JSON：{sanitize(r['content'], key, 120)}"),
+        })
+
+        on: dict[str, Any] = {"model": name, "temperature": 0, "max_tokens": 2048,
+                              "messages": [{"role": "user", "content": TEST_THINK_PROMPT}]}
+        r = await _try(client, endpoint, key, deep_merge(on, t_on or {}))
+        if "error" in r:
+            checks.append({"name": "开启思考", "pass": False, "note": r["error"]})
+        else:
+            checks.append({
+                "name": "开启思考", "pass": bool(r["reasoning"]),
+                "note": f"耗时 {r['ms']} ms，返回了思考内容" if r["reasoning"]
+                else f"耗时 {r['ms']} ms，没有返回思考内容：「开启思考参数」可能没生效（只影响开了思考的角色）",
+            })
+    return {"model": name, "endpoint": endpoint, "checks": checks}
 
 
 @router.delete("/models/{mid}", dependencies=[AdminDep])

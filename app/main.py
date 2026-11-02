@@ -6,9 +6,12 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from app.api.cards import router as cards_router
 from app.api.health import router as health_router
+from app.api.reviews import router as reviews_router
 from app.api.settings import router as settings_router
 from app.api.studies import router as studies_router
+from app.api.themes import router as themes_router
 from app.api.vehicles import router as vehicles_router
 from app.config import get_settings
 from app.probe import router as probe_router
@@ -20,6 +23,9 @@ app.include_router(health_router, prefix="/api")
 app.include_router(settings_router, prefix="/api/settings")
 app.include_router(vehicles_router, prefix="/api/vehicles")
 app.include_router(studies_router, prefix="/api/studies")
+app.include_router(themes_router, prefix="/api/studies")  # 主题总览
+app.include_router(cards_router, prefix="/api/cards")
+app.include_router(reviews_router, prefix="/api/reviews")
 app.include_router(probe_router, prefix="/api/probe")  # M0 平台验证用，M0 结束后删除
 
 _SECURITY_HEADERS = {

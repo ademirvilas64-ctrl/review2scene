@@ -1,15 +1,29 @@
-import { useEffect, useRef, useState } from "react";
-import { useParams } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { Search, X } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "../../api/client";
+import type { StageNotes } from "../../api/types";
+import StudyTabs from "../../components/StudyTabs";
+import { parseTerms, splitByTerms } from "../../lib/terms";
 
 type Progress = {
   id: number;
   short_id: string;
   status: string;
   created_at: string;
+  initiator: string | null;
+  series: string[];
+  review_range: string;
+  review_since: string | null;
+  reviews_listed: number;
   reviews_fetched: number;
   reviews_extracted: number;
+  card_count: number;
+  error_summary: string | null;
+  notes: StageNotes;
   tasks: Record<string, Record<string, number>>;
+  failures: { task: string; error: string }[];
 };
 
 type Experience = {
@@ -18,7 +32,6 @@ type Experience = {
   spec_name: string | null;
   syear: number | null;
   post_time: string | null;
-  series_id: number;
   autohome_url: string;
   polarity: string;
   touchpoint: string;
@@ -27,157 +40,270 @@ type Experience = {
   nodes?: { role: string; text: string; quote: string }[];
 };
 
+const STATUS_LABEL: Record<string, string> = { pending: "待开始", running: "进行中", done: "已完成", failed: "出错" };
 const POLARITY_OPTIONS = ["全部", "好评", "值得分享", "不满", "不及预期"];
-const POLARITY_CLASS: Record<string, string> = { "好评": "pass", "值得分享": "pass", "不满": "fail", "不及预期": "fail" };
-const NODE_COLORS: Record<string, string> = {
-  "情境": "#6e6e73", "触点": "#273cd9", "体验": "#1d1d1f",
-  "原因": "#515157", "影响": "#a9323a", "对照": "#6e6e73", "应对": "#515157",
-};
+const LIMIT = 50;
+const STAGE_CLASS: Record<string, string> = { 等待: "wait", 进行中: "run", 完成: "done", 失败: "fail" };
 
-function BreakdownNodes({ nodes }: { nodes: Experience["nodes"] }) {
-  if (!nodes?.length) return null;
+const STAGES: { label: string; types: string[] }[] = [
+  { label: "抓取口碑", types: ["fetch_list", "fetch_detail"] },
+  { label: "抽取体验", types: ["extract"] },
+  { label: "主题与场景单元", types: ["theme_cell"] },
+  { label: "要点归并", types: ["points"] },
+  { label: "写卡", types: ["write_card"] },
+  { label: "与场景库比对", types: ["relate"] },
+];
+
+function stageOf(tasks: Progress["tasks"], types: string[]) {
+  let total = 0;
+  let done = 0;
+  let failed = 0;
+  for (const t of types) {
+    for (const [status, n] of Object.entries(tasks[t] ?? {})) {
+      total += n;
+      if (status === "done") done += n;
+      if (status === "failed") failed += n;
+    }
+  }
+  const active = total - done - failed;
+  const label = total === 0 ? "等待" : active > 0 ? "进行中" : failed && !done ? "失败" : "完成";
+  return { total, done, failed, label };
+}
+
+function Marked({ text, terms }: { text: string; terms: string[] }) {
+  if (!terms.length) return <>{text}</>;
   return (
-    <ol style={{ margin: "8px 0 0", paddingLeft: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 4 }}>
-      {nodes.map((n, i) => (
-        <li key={i} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-          <span className="tag" style={{ color: NODE_COLORS[n.role] ?? "#1d1d1f", flexShrink: 0 }}>{n.role}</span>
-          <span style={{ fontSize: "var(--fs-small)" }}>
-            {n.text}
-            {n.quote && <q style={{ marginLeft: 6, color: "var(--color-text-secondary)", fontStyle: "italic" }}>{n.quote}</q>}
-          </span>
-        </li>
-      ))}
-    </ol>
+    <>
+      {splitByTerms(text, terms).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}
+    </>
+  );
+}
+
+function ExperienceList({ studyId }: { studyId: number }) {
+  // 类型、关键词、页码都写进链接，刷新或发给同事都能保留（PLAN §10.3）
+  const [sp, setSp] = useSearchParams();
+  const polarity = POLARITY_OPTIONS.includes(sp.get("type") ?? "") ? sp.get("type")! : "全部";
+  const q = sp.get("q") ?? "";
+  const theme = sp.get("theme") ?? "";
+  const point = sp.get("point") ?? "";
+  const offset = Math.max(0, Number(sp.get("offset")) || 0);
+  const terms = parseTerms(q);
+  const [draft, setDraft] = useState(q);
+  useEffect(() => setDraft(q), [q]);
+
+  function update(patch: { type?: string; q?: string; offset?: number; theme?: string }) {
+    const next = new URLSearchParams(sp);
+    const set = (k: string, v: string | undefined) => (v ? next.set(k, v) : next.delete(k));
+    if ("type" in patch) set("type", patch.type === "全部" ? undefined : patch.type);
+    if ("q" in patch) set("q", patch.q?.trim() || undefined);
+    if ("theme" in patch) {
+      set("theme", patch.theme || undefined);
+      next.delete("point");
+    }
+    set("offset", patch.offset ? String(patch.offset) : undefined);
+    setSp(next, { replace: true });
+  }
+
+  function handleSearch(e: FormEvent) {
+    e.preventDefault();
+    update({ q: draft });
+  }
+
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ["experiences", studyId, polarity, terms.join(" "), theme, point, offset],
+    queryFn: () => {
+      const params = new URLSearchParams({ limit: String(LIMIT), offset: String(offset) });
+      if (polarity !== "全部") params.set("polarity", polarity);
+      if (terms.length) params.set("q", terms.join(" "));
+      if (theme) params.set("theme", theme);
+      if (theme && point) params.set("point", point);
+      return api<{ total: number; items: Experience[] }>(`/api/studies/${studyId}/experiences?${params}`);
+    },
+    placeholderData: (prev) => prev,
+  });
+  const total = data?.total ?? 0;
+  const filtered = terms.length > 0 || polarity !== "全部" || !!theme;
+  return (
+    <section className="section" id="experiences">
+      <div className="section-head">
+        <h2>体验列表 {data && (total > 0 || filtered) && <span className="hint">（共 {total} 条）</span>}</h2>
+        <div className="chip-row">
+          {POLARITY_OPTIONS.map((opt) => (
+            <button key={opt} className={`chip${polarity === opt ? " on" : ""}`} onClick={() => update({ type: opt })}>
+              {opt}
+            </button>
+          ))}
+        </div>
+      </div>
+      <form className="row exp-search" onSubmit={handleSearch} role="search">
+        <label htmlFor="exp-q" className="visually-hidden">搜索体验</label>
+        <input
+          id="exp-q"
+          type="search"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="搜索触点、概括和原文，多个词用空格隔开，如：换电 排队"
+          maxLength={200}
+        />
+        <button type="submit"><Search size={14} aria-hidden="true" /> 搜索</button>
+        {q && (
+          <button type="button" className="secondary" onClick={() => update({ q: "" })}>清除</button>
+        )}
+        {isFetching && !isLoading && <span className="meta">搜索中…</span>}
+      </form>
+      {theme && (
+        <div className="chip-row exp-filter">
+          <span className="chip-label">只看</span>
+          <button className="chip on" onClick={() => update({ theme: "" })} aria-label="取消只看这个主题">
+            主题「{theme}」{point ? ` · 要点「${point}」` : ""} <X size={12} aria-hidden="true" />
+          </button>
+          <Link to={`/studies/${studyId}/themes`} className="meta">回主题总览</Link>
+        </div>
+      )}
+      {isLoading && <p className="hint">加载中…</p>}
+      {data && data.items.length === 0 && (
+        <p className="hint">{filtered ? "没有符合条件的体验。" : "暂无数据，采集和抽取完成后会出现在这里。"}</p>
+      )}
+      <div className="exp-list">
+        {data?.items.map((exp, i) => (
+          <div key={`${exp.extraction_id}-${i}`} className="exp-item">
+            <div className="row">
+              <span className={`polarity ${exp.polarity === "不满" || exp.polarity === "不及预期" ? "neg" : "pos"}`}>
+                <span className="polarity-dot" aria-hidden="true" />{exp.polarity}
+              </span>
+              <strong><Marked text={exp.touchpoint} terms={terms} /></strong>
+              {exp.share_signal && exp.share_signal !== "无" && <span className="tag">{exp.share_signal}</span>}
+              <span className="spacer" />
+              <span className="meta">
+                {exp.spec_name} · {exp.post_time ?? ""}{" "}
+                <a href={exp.autohome_url} target="_blank" rel="noopener noreferrer">原文↗</a>
+              </span>
+            </div>
+            <ol className="exp-nodes">
+              {exp.nodes?.map((n, j) => (
+                <li key={j}>
+                  <span className="tag">{n.role}</span> <Marked text={n.text} terms={terms} />
+                  {n.quote && <q className="meta"> <Marked text={n.quote} terms={terms} /></q>}
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+      </div>
+      {total > LIMIT && (
+        <div className="row pager">
+          <button className="secondary" onClick={() => update({ offset: Math.max(0, offset - LIMIT) })} disabled={offset === 0}>上一页</button>
+          <span className="hint">{offset + 1}–{Math.min(offset + LIMIT, total)} / {total}</span>
+          <button className="secondary" onClick={() => update({ offset: offset + LIMIT })} disabled={offset + LIMIT >= total}>下一页</button>
+        </div>
+      )}
+    </section>
   );
 }
 
 export default function StudyDetailPage() {
-  const { id } = useParams<{ id: string }>();
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [exps, setExps] = useState<Experience[]>([]);
-  const [total, setTotal] = useState(0);
-  const [polarity, setPolarity] = useState("全部");
-  const [offset, setOffset] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const timer = useRef<number | null>(null);
-  const LIMIT = 50;
+  const studyId = Number(useParams().id);
+  const { data: p, error } = useQuery({
+    queryKey: ["progress", studyId],
+    queryFn: () => api<Progress>(`/api/studies/${studyId}/progress`),
+    refetchInterval: (q) => (q.state.data && ["done", "failed"].includes(q.state.data.status) ? false : 3000),
+  });
 
-  async function loadProgress() {
-    try {
-      const p = await api<Progress>(`/api/studies/${id}/progress`);
-      setProgress(p);
-      return p.status;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function loadExps(pol: string, off: number) {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ limit: String(LIMIT), offset: String(off) });
-      if (pol !== "全部") params.set("polarity", pol);
-      const result = await api<{ total: number; items: Experience[] }>(`/api/studies/${id}/experiences?${params}`);
-      setExps(result.items);
-      setTotal(result.total);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadProgress();
-    loadExps(polarity, 0);
-    // 轮询进度（进行中时每 3 秒）
-    timer.current = window.setInterval(async () => {
-      const status = await loadProgress();
-      if (status !== "running") {
-        window.clearInterval(timer.current!);
-        loadExps(polarity, 0);
-      }
-    }, 3000);
-    return () => { if (timer.current) window.clearInterval(timer.current); };
-  }, [id]);
-
-  function changePolarity(pol: string) {
-    setPolarity(pol);
-    setOffset(0);
-    loadExps(pol, 0);
-  }
-
-  function changePage(dir: 1 | -1) {
-    const next = Math.max(0, offset + dir * LIMIT);
-    setOffset(next);
-    loadExps(polarity, next);
-  }
-
-  const p = progress;
   return (
     <main className="page">
-      <h1>{p?.short_id ?? `研究 #${id}`}</h1>
-      {error && <div className="error-box">{error}</div>}
+      {error && <div className="error-box">{(error as Error).message}</div>}
       {p && (
-        <section className="section" style={{ paddingTop: 0 }}>
-          <dl className="kv">
-            <div style={{ display: "contents" }}><dt>状态</dt><dd>{p.status}</dd></div>
-            <div style={{ display: "contents" }}><dt>已抓取口碑</dt><dd>{p.reviews_fetched} 条</dd></div>
-            <div style={{ display: "contents" }}><dt>已抽取</dt><dd>{p.reviews_extracted} 条</dd></div>
-            <div style={{ display: "contents" }}><dt>发起时间</dt><dd>{new Date(p.created_at).toLocaleString("zh-CN")}</dd></div>
-          </dl>
-        </section>
-      )}
-
-      <section className="section">
-        <div className="section-head">
-          <h2>体验列表 {total > 0 && <span className="hint">（共 {total} 条）</span>}</h2>
-          <div className="row">
-            {POLARITY_OPTIONS.map((opt) => (
-              <button
-                key={opt}
-                className={polarity === opt ? "" : "secondary"}
-                onClick={() => changePolarity(opt)}
-                style={{ padding: "4px 10px", fontSize: "var(--fs-small)" }}
-              >{opt}</button>
-            ))}
-          </div>
-        </div>
-
-        {loading && <p className="hint">加载中…</p>}
-        {!loading && exps.length === 0 && <p className="hint">暂无数据，采集和抽取完成后会出现在这里。</p>}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 12 }}>
-          {exps.map((exp) => (
-            <div key={exp.extraction_id} style={{ border: "1px solid var(--color-line)", borderRadius: 8, padding: "14px 16px" }}>
-              <div className="row" style={{ marginBottom: 6, flexWrap: "wrap" }}>
-                <span className={`tag-blue ${POLARITY_CLASS[exp.polarity] ?? ""}`}>{exp.polarity}</span>
-                <strong style={{ fontSize: "var(--fs-body)" }}>{exp.touchpoint}</strong>
-                {exp.share_signal && exp.share_signal !== "无" && <span className="tag">{exp.share_signal}</span>}
-                <span className="meta" style={{ marginLeft: "auto" }}>
-                  {exp.spec_name} {exp.syear ? `${exp.syear}款` : ""} · {exp.post_time ?? ""}
-                  <a href={exp.autohome_url} target="_blank" rel="noopener noreferrer" style={{ marginLeft: 8 }}>原文↗</a>
-                </span>
-              </div>
-              {exp.context && (
-                <p className="meta" style={{ margin: "0 0 4px" }}>
-                  {[exp.context.who?.join("、"), exp.context.where, exp.context.stage_hint].filter(Boolean).join(" · ")}
-                </p>
-              )}
-              <BreakdownNodes nodes={exp.nodes} />
+        <>
+          <div className="section-head">
+            <div>
+              <h1>{p.short_id}</h1>
+              <p className="lead">
+                {p.series.join("、")} · {p.review_range} · {STATUS_LABEL[p.status] ?? p.status}
+                {p.initiator ? ` · 发起人 ${p.initiator}` : ""} · {new Date(p.created_at).toLocaleString("zh-CN")}
+              </p>
             </div>
-          ))}
-        </div>
-
-        {total > LIMIT && (
-          <div className="row" style={{ marginTop: 16 }}>
-            <button className="secondary" onClick={() => changePage(-1)} disabled={offset === 0}>上一页</button>
-            <span className="hint">{offset + 1}–{Math.min(offset + LIMIT, total)} / {total}</span>
-            <button className="secondary" onClick={() => changePage(1)} disabled={offset + LIMIT >= total}>下一页</button>
+            {p.status === "done" && (
+              <Link to={`/studies/${studyId}/themes`} className="button">看主题总览 →</Link>
+            )}
           </div>
-        )}
-      </section>
+          <StudyTabs studyId={studyId} cardCount={p.card_count} />
+          {p.error_summary && <div className="error-box">{p.error_summary}</div>}
+
+          <section className="section">
+            <h2>进度</h2>
+            <p className="hint">
+              {p.review_since
+                ? `列表已翻到 ${p.reviews_listed} 条口碑，其中时间范围内 ${p.reviews_fetched} 条 · 已抽取 ${p.reviews_extracted} 条`
+                : `已抓取口碑 ${p.reviews_fetched} 条 · 已抽取 ${p.reviews_extracted} 条`}
+              {p.status === "running" ? " · 每 3 秒刷新" : ""}
+            </p>
+            <ol className="stages">
+              {STAGES.map((s) => {
+                const st = stageOf(p.tasks, s.types);
+                return (
+                  <li key={s.label} className={`stage stage-${STAGE_CLASS[st.label]}`}>
+                    <span className="stage-name">{s.label}</span>
+                    <span className="stage-state">{st.label}</span>
+                    {st.total > 1 && (
+                      <span className="meta">
+                        {st.done}/{st.total}{st.failed ? ` · 失败 ${st.failed}` : ""}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+            {p.notes.theme_cell && (
+              <p className="meta">
+                抽到 {p.notes.theme_cell.experiences} 条体验、{p.notes.theme_cell.themes} 个主题；
+                {p.notes.theme_cell.with_scene} 条说明了场景，{p.notes.theme_cell.no_scene} 条没说明（照样参与出卡）。
+              </p>
+            )}
+            {p.notes.points && (
+              <p className="meta">
+                {p.notes.points.aspects} 种说法按意思归并成 {p.notes.points.points} 个要点；
+                出卡门槛 {p.notes.points.threshold} 位车主（同一要点、同一方向，范围内共 {p.notes.points.owners} 位车主）。
+              </p>
+            )}
+            {(p.notes.points?.point_fallback ?? 0) > 0 && (
+              <p className="meta">{p.notes.points?.point_fallback} 条体验的说法没能归并（模型输出不合规），按原说法作要点。</p>
+            )}
+            {p.notes.write_card?.threshold !== undefined && (
+              <p className="meta">
+                {p.notes.write_card.points} 个要点达到门槛，出卡 {p.notes.write_card.written} 张，
+                其中场景未说明 {p.notes.write_card.no_scene ?? 0} 张。
+              </p>
+            )}
+            {p.notes.write_card?.warning && <p className="warn-line">{p.notes.write_card.warning}</p>}
+            {(p.notes.theme_cell?.scene_skipped ?? 0) > 0 && (
+              <p className="warn-line">
+                另有 {p.notes.theme_cell?.scene_skipped} 条体验因模型输出不合规，没能判定场景（不是口碑里看不出场景）。
+              </p>
+            )}
+            {(p.notes.theme_cell?.theme_fallback ?? 0) > 0 && (
+              <p className="meta">{p.notes.theme_cell?.theme_fallback} 条体验的主题没能归并，按车主原话的触点作主题。</p>
+            )}
+            {p.notes.write_card?.shortfall && <p className="warn-line">{p.notes.write_card.shortfall}</p>}
+            {(p.notes.write_card?.failed ?? 0) > 0 && (
+              <p className="warn-line">{p.notes.write_card?.failed} 张卡因模型出错没写成。</p>
+            )}
+            {p.failures.length > 0 && (
+              <details className="failures">
+                <summary>最近失败的任务 {p.failures.length} 个</summary>
+                <ul>
+                  {p.failures.map((f, i) => (
+                    <li key={i}>
+                      {f.task}：<span className="meta">{f.error}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </section>
+
+          <ExperienceList studyId={studyId} />
+        </>
+      )}
     </main>
   );
 }

@@ -31,6 +31,8 @@ export type Job = {
   error: string | null;
 };
 
+const NO_TOKEN = "请先在页面顶部「检测令牌」里填写，点「保存」看到「令牌正确」后再检测";
+
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -68,6 +70,10 @@ export function useProbeJob() {
     async (path: string, body?: unknown) => {
       setError(null);
       setJob(null);
+      if (!token) {
+        setError(NO_TOKEN);
+        return;
+      }
       try {
         const first = await api<Job>(path, { method: "POST", body, probeToken: token });
         setJob(first);
@@ -91,6 +97,10 @@ export function useProbeCall<T>() {
 
   const run = useCallback(
     async (path: string, init: { method?: string; body?: unknown } = {}) => {
+      if (!token) {
+        setError(NO_TOKEN);
+        return null;
+      }
       setLoading(true);
       setError(null);
       try {

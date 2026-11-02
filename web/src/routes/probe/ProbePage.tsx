@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
+import { cleanToken } from "../../lib/token";
 import IdentitySection from "./IdentitySection";
 import LlmSection from "./LlmSection";
 import NetworkSection from "./NetworkSection";
@@ -14,7 +15,33 @@ type Health = { status: string; version: string; uptime_s: number; db: string };
 function TokenSection() {
   const { token, setToken } = useProbeToken();
   const [draft, setDraft] = useState(token);
+  const [state, setState] = useState<"ok" | "bad" | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
+
+  // 保存时先核对一次：令牌不对当场说，不用等到点「开始检测」才发现
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const value = cleanToken(draft);
+    setDraft(value);
+    setCheckError(null);
+    if (!value) { setToken(""); setState(null); return; }
+    try {
+      await api("/api/probe/jobs", { probeToken: value });
+      setToken(value);
+      setState("ok");
+    } catch (err) {
+      setToken("");
+      setState("bad");
+      if (err instanceof ApiError && err.status === 401) {
+        setCheckError("令牌不正确：要填 .env 里 PROBE_TOKEN= 后面那一串（不是管理员口令）");
+      } else if (err instanceof ApiError && err.status === 404) {
+        setCheckError("服务器没有设置 PROBE_TOKEN，检测页不可用");
+      } else {
+        setCheckError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
 
   useEffect(() => {
     api<Health>("/api/health").then(setHealth).catch(() => setHealth(null));
@@ -22,7 +49,7 @@ function TokenSection() {
 
   return (
     <Section title="检测令牌" hint="令牌只保存在本浏览器标签页，关闭即清除">
-      <div className="row">
+      <form className="row" onSubmit={save}>
         <input
           type="password"
           style={{ maxWidth: 360 }}
@@ -31,9 +58,11 @@ function TokenSection() {
           placeholder="输入 PROBE_TOKEN"
           autoComplete="off"
         />
-        <button onClick={() => setToken(draft.trim())}>保存</button>
-        {token && <span className="tag">已设置</span>}
-      </div>
+        <button type="submit">保存</button>
+        {state === "ok" && <span className="pass">令牌正确</span>}
+        {state === "bad" && <span className="fail">{checkError}</span>}
+        {state === null && token && <span className="tag">已设置</span>}
+      </form>
       {health && (
         <KeyValues
           rows={[

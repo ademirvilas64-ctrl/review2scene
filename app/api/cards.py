@@ -1,0 +1,289 @@
+"""场景卡详情、指向它的口碑（证据）列表、本卡证据 CSV（PLAN §7.4–§7.6）。
+
+所有引文位置在这里从 Python 字符下标换算成 UTF-16 下标再输出（PLAN §7.1）。
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date
+from typing import Any
+from urllib.parse import quote as urlquote
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
+
+from app.api.common import PLATFORM_NAMES, mask_nickname, resolve_card, short_label
+from app.db import aconnect
+from app.export import review_url, to_csv
+from app.stages.quotes import snippet
+from app.taxonomy import FIELD_NAMES, domain_of, scene_label
+
+router = APIRouter()
+
+ROLES = ("情境", "触点", "体验", "原因", "影响", "对照", "应对")
+# 同一句话命中多个节点时的着色优先级（PLAN §7.5）
+ROLE_PRIORITY = {"原因": 0, "体验": 1, "影响": 2, "应对": 3, "对照": 4, "触点": 5, "情境": 6}
+PAGE_SIZE = 50
+
+
+@router.get("/{key}")
+async def card_detail(key: str) -> dict[str, Any]:
+    async with await aconnect() as conn:
+        ref = await resolve_card(conn, key)
+        cur = await conn.execute(
+            """
+            SELECT c.card_no, c.short_no, c.study_id, st.short_id, c.theme, c.polarity, c.direction, c.aspect,
+                   c.market, c.positioning, c.main_scene, c.sub_scene, c.stage, c.main_role, c.main_seat,
+                   c.other_roles, c.other_seats, c.story, c.pain, c.insight, c.feature_logic, c.title, c.source,
+                   c.value_theme, c.user_value, c.card_type, c.product_subcategory, c.product_family, c.category,
+                   c.relation, c.relation_refs, c.review_count, c.owner_count, c.counter_count, c.no_scene_count,
+                   c.first_post, c.last_post, c.issues, c.point, c.point_owner_count, c.scene_note
+            FROM cards c JOIN studies st ON st.id = c.study_id WHERE c.id=%s
+            """,
+            (ref["id"],),
+        )
+        r = await cur.fetchone()
+        cur = await conn.execute(
+            "SELECT node_key, role, label, text, owner_count, review_count FROM card_nodes "
+            "WHERE card_id=%s ORDER BY sort_order",
+            (ref["id"],),
+        )
+        nodes = [
+            {"key": k, "role": role, "label": label, "text": text, "owners": owners, "reviews": reviews,
+             "solo": owners == 1, "derived": role == "洞察"}
+            for k, role, label, text, owners, reviews in await cur.fetchall()
+        ]
+        cur = await conn.execute(
+            "SELECT cv.series_id, s.name, cv.review_count, cv.owner_count FROM card_vehicles cv "
+            "JOIN series s ON s.id = cv.series_id WHERE cv.card_id=%s ORDER BY cv.review_count DESC, s.name",
+            (ref["id"],),
+        )
+        vehicles = [{"series_id": a, "name": b, "reviews": c, "owners": d} for a, b, c, d in await cur.fetchall()]
+        cur = await conn.execute(
+            "SELECT para_no, node_keys FROM story_refs WHERE card_id=%s ORDER BY para_no", (ref["id"],),
+        )
+        para_refs = {p: keys for p, keys in await cur.fetchall()}
+        cur = await conn.execute(
+            "SELECT card_no, short_no, title FROM cards WHERE study_id=%s ORDER BY short_no", (ref["study_id"],),
+        )
+        siblings = await cur.fetchall()
+        # 同一要点、同一方向的其他场景版本（PLAN §6.4 第 5 条）
+        cur = await conn.execute(
+            """
+            SELECT o.card_no, o.short_no, o.title, o.main_scene, o.sub_scene, o.stage, o.owner_count
+            FROM cards c JOIN cards o ON o.study_id = c.study_id AND o.theme = c.theme AND o.point = c.point
+                                     AND o.direction = c.direction AND o.id <> c.id
+            WHERE c.id = %s ORDER BY o.owner_count DESC, o.short_no
+            """,
+            (ref["id"],),
+        )
+        versions = [
+            {"no": a, "short": short_label(b), "title": t, "scene": _scene_text(m, sub, st), "owners": n}
+            for a, b, t, m, sub, st, n in await cur.fetchall()
+        ]
+
+    (card_no, short_no, study_id, study_short, theme, polarity, direction, aspect, market, positioning, main_scene,
+     sub_scene, stage, main_role, main_seat, other_roles, other_seats, story, pain, insight, feature_logic, title,
+     source, value_theme, user_value, card_type, subcat, family, category, relation, relation_refs, review_count,
+     owner_count, counter_count, no_scene_count, first_post, last_post, issues, point, point_owners, scene_note) = r
+
+    blocks = [b.strip() for b in (story or "").split("\n\n") if b.strip()]
+    body = blocks[1:] if blocks and blocks[0].startswith("[") else blocks
+    paragraphs = [
+        {"no": i, "text": text, "refs": para_refs.get(i, []), "derived": not para_refs.get(i)}
+        for i, text in enumerate(body)
+    ]
+    fields = {
+        "id": card_no, "row": "", "market": market, "positioning": positioning, "mainScene": main_scene,
+        "subScene": sub_scene, "mainRole": main_role, "mainSeat": main_seat, "otherRoles": other_roles,
+        "otherSeats": other_seats, "stage": stage, "story": story, "pain": pain, "source": source,
+        "insight": insight, "valueTheme": value_theme, "userValue": user_value, "type": card_type,
+        "productSubcategory": subcat, "productFamily": family, "featureLogic": feature_logic,
+        "productType": "", "computePlatform": "", "title": title, "storyboard": "", "oldTag": "",
+    }
+    index = next(i for i, s in enumerate(siblings) if s[0] == card_no)
+    neighbor = lambda s: {"no": s[0], "short": short_label(s[1]), "title": s[2]}  # noqa: E731
+    return {
+        "id": ref["id"], "no": card_no, "short": short_label(short_no), "short_no": short_no,
+        "study": {"id": study_id, "short_id": study_short},
+        "theme": theme, "polarity": polarity, "direction": direction, "aspect": aspect,
+        "point": point, "point_owners": point_owners, "versions": versions,
+        "no_scene": main_scene is None, "scene_note": _scene_note(scene_note or {}),
+        "domain": domain_of(main_scene), "main_scene_label": scene_label(main_scene),
+        "fields": {k: fields[k] for k in FIELD_NAMES}, "category": category,
+        "story": {"title": title, "paragraphs": paragraphs},
+        "nodes": nodes,
+        "missing_roles": [role for role in ROLES if not any(n["role"] == role for n in nodes)],
+        "vehicles": vehicles,
+        "review_count": review_count, "owner_count": owner_count, "counter_count": counter_count,
+        "no_scene_count": no_scene_count,
+        "first_post": first_post, "last_post": last_post,
+        "relation": relation, "relation_refs": relation_refs or [],
+        "issues": issues or [],
+        "prev": neighbor(siblings[index - 1]) if index > 0 else None,
+        "next": neighbor(siblings[index + 1]) if index + 1 < len(siblings) else None,
+    }
+
+
+def _scene_text(main: str | None, sub: str | None, stage: str | None) -> str:
+    return f"{scene_label(main)} › {sub} › {stage}" if main else "场景未说明"
+
+
+def _scene_note(note: dict[str, Any]) -> dict[str, Any]:
+    """场景未说明的卡：没说明场景的车主数，零散场景（各几位车主）。"""
+    if not note:
+        return {}
+    return {
+        "no_scene": note.get("no_scene", 0),
+        "scattered": [
+            {"scene": _scene_text(s.get("main"), s.get("sub"), s.get("stage")), "owners": s.get("owners", 0)}
+            for s in note.get("scattered") or []
+        ],
+    }
+
+
+async def _node_labels(conn, card_id: int) -> dict[str, dict[str, str]]:
+    cur = await conn.execute(
+        "SELECT node_key, role, label FROM card_nodes WHERE card_id=%s ORDER BY sort_order", (card_id,),
+    )
+    labels = {k: {"role": role, "label": label} for k, role, label in await cur.fetchall()}
+    labels["counter"] = {"role": "反向", "label": "反向声音"}
+    return labels
+
+
+@router.get("/{key}/evidence")
+async def card_evidence(
+    key: str,
+    view: str = Query("support", pattern="^(support|counter)$"),
+    node: str | None = None,
+    vehicle: list[int] = Query(default=[]),
+    cursor: int = 0,
+    limit: int = PAGE_SIZE,
+) -> dict[str, Any]:
+    limit = max(1, min(limit, 200))
+    async with await aconnect() as conn:
+        ref = await resolve_card(conn, key)
+        labels = await _node_labels(conn, ref["id"])
+        cur = await conn.execute(
+            """
+            SELECT ce.review_id, ce.node_key, en.role, en.section_seq, en.start_pos, en.end_pos, r.series_id, s.name
+            FROM card_evidence ce
+            JOIN experience_nodes en ON en.id = ce.experience_node_id
+            JOIN reviews r ON r.id = ce.review_id
+            JOIN series s ON s.id = r.series_id
+            WHERE ce.card_id=%s AND ce.kind=%s
+            """,
+            (ref["id"], view),
+        )
+        hits: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        series_of: dict[int, tuple[int, str]] = {}
+        for review_id, node_key, role, seq, start, end, series_id, series_name in await cur.fetchall():
+            hits[review_id].append({"key": node_key, "role": role, "seq": seq, "start": start, "end": end})
+            series_of[review_id] = (series_id, series_name)
+
+        # 筛选条上的计数：本页签全部口碑按节点、按车型
+        node_facet: dict[str, set[int]] = defaultdict(set)
+        vehicle_facet: dict[tuple[int, str], set[int]] = defaultdict(set)
+        for review_id, hs in hits.items():
+            for h in hs:
+                node_facet[h["key"]].add(review_id)
+            vehicle_facet[series_of[review_id]].add(review_id)
+
+        selected = [
+            rid for rid, hs in hits.items()
+            if (not node or any(h["key"] == node for h in hs)) and (not vehicle or series_of[rid][0] in vehicle)
+        ]
+        cur = await conn.execute(
+            "SELECT id, post_time FROM reviews WHERE id = ANY(%s)", (selected,),
+        )
+        post_time = {rid: t for rid, t in await cur.fetchall()}
+        selected.sort(key=lambda rid: (-len({h["key"] for h in hits[rid]}), -(post_time.get(rid) or date.min).toordinal(), rid))
+        page = selected[cursor: cursor + limit]
+
+        cur = await conn.execute(
+            "SELECT id, spec_name, post_time, username, platform, show_id FROM reviews WHERE id = ANY(%s)", (page,),
+        )
+        meta = {r[0]: r[1:] for r in await cur.fetchall()}
+        cur = await conn.execute(
+            "SELECT review_id, seq, name, score, body FROM review_sections WHERE review_id = ANY(%s)", (page,),
+        )
+        sections = {(r[0], r[1]): {"name": r[2], "score": r[3], "body": r[4]} for r in await cur.fetchall()}
+
+    items = []
+    for rid in page:
+        hs = [h for h in hits[rid] if not node or h["key"] == node]
+        focus = min(hs, key=lambda h: (ROLE_PRIORITY.get(h["role"], 9), h["seq"], h["start"]))
+        sec = sections.get((rid, focus["seq"]), {"name": "", "score": None, "body": ""})
+        snip = snippet(sec["body"], [(h["start"], h["end"], h["key"]) for h in hs if h["seq"] == focus["seq"]])
+        role_of = {h["key"]: h["role"] for h in hs}
+        for m in snip["marks"]:
+            m["role"] = role_of.get(m["key"], "")
+            m["label"] = labels.get(m["key"], {}).get("label", "")
+        spec, posted, username, platform, show_id = meta[rid]
+        keys = sorted({h["key"] for h in hits[rid]}, key=lambda k: list(labels).index(k) if k in labels else 99)
+        items.append({
+            "review_id": rid,
+            "vehicle": series_of[rid][1], "series_id": series_of[rid][0],
+            "spec": spec, "date": posted, "nickname": mask_nickname(username),
+            "platform": PLATFORM_NAMES.get(platform, platform), "url": review_url(platform, show_id),
+            "hit_count": len(hits[rid]),
+            "hits": [{"key": k, **labels.get(k, {"role": "", "label": k})} for k in keys],
+            "snippet": {"section": sec["name"], "score": sec["score"], **snip},
+        })
+    return {
+        "view": view,
+        "total": len(selected),
+        "items": items,
+        "next_cursor": cursor + limit if cursor + limit < len(selected) else None,
+        "facets": {
+            "nodes": [
+                {"key": k, **labels.get(k, {"role": "", "label": k}), "reviews": len(v)}
+                for k, v in sorted(node_facet.items(), key=lambda kv: list(labels).index(kv[0]) if kv[0] in labels else 99)
+            ],
+            "vehicles": [
+                {"series_id": sid, "name": name, "reviews": len(v)}
+                for (sid, name), v in sorted(vehicle_facet.items(), key=lambda kv: -len(kv[1]))
+            ],
+        },
+    }
+
+
+@router.get("/{key}/evidence.csv")
+async def card_evidence_csv(key: str, nickname: bool = False) -> Response:
+    async with await aconnect() as conn:
+        ref = await resolve_card(conn, key)
+        cur = await conn.execute(
+            """
+            SELECT ce.kind, ce.node_key, cn.label, cn.text, en.role, s.name, r.spec_name, r.post_time,
+                   rs.name, en.quote, r.platform, r.show_id, r.username, cn.sort_order
+            FROM card_evidence ce
+            JOIN experience_nodes en ON en.id = ce.experience_node_id
+            JOIN reviews r ON r.id = ce.review_id
+            JOIN series s ON s.id = r.series_id
+            LEFT JOIN card_nodes cn ON cn.card_id = ce.card_id AND cn.node_key = ce.node_key
+            LEFT JOIN review_sections rs ON rs.review_id = r.id AND rs.seq = en.section_seq
+            WHERE ce.card_id=%s
+            ORDER BY ce.kind DESC, cn.sort_order NULLS LAST, r.post_time DESC NULLS LAST, r.id
+            """,
+            (ref["id"],),
+        )
+        rows = await cur.fetchall()
+    headers = ["卡片编号", "种类", "拆招节点", "节点结论", "车型", "款型", "发布时间", "分段", "引文", "原文链接"]
+    if nickname:
+        headers.append("车主昵称")
+    out = []
+    for kind, _key, label, text, role, series, spec, posted, section, quote, platform, show_id, username, _ in rows:
+        row = [
+            ref["no"], "支撑" if kind == "support" else "反向声音",
+            label if kind == "support" else f"反向（{role}）", text if kind == "support" else "",
+            series, spec or "", str(posted or ""), section or "", quote, review_url(platform, show_id),
+        ]
+        if nickname:
+            row.append(username or "")
+        out.append(row)
+    filename = f"{ref['no']}_证据.csv"
+    return Response(
+        content=to_csv(headers, out), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=\"evidence.csv\"; filename*=UTF-8''{urlquote(filename)}"},
+    )

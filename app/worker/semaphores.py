@@ -1,4 +1,4 @@
-"""全局限速：LLM 并发信号量 + 汽车之家全局间隔锁。
+"""全局限速：LLM 并发信号量与每分钟请求上限 + 汽车之家全局间隔锁。
 
 从数据库 run_params 读取配置，进程内单例，多 worker 实例各自维护（M2 阶段已够用）。
 """
@@ -9,6 +9,7 @@ import asyncio
 import time
 from typing import Any
 
+from app.llm.client import set_rpm
 from app.llm.config import param_int
 
 
@@ -28,6 +29,7 @@ class _GlobalSemaphores:
         if self._llm is None or new_concurrency != self._llm_concurrency:
             self._llm_concurrency = new_concurrency
             self._llm = asyncio.Semaphore(new_concurrency)
+        set_rpm(param_int(params, "llm_rpm", 0))
         self._ah_interval_ms = param_int(params, "autohome_interval_ms", 1500)
         self._ah_jitter_ms = param_int(params, "autohome_interval_jitter", 500)
 

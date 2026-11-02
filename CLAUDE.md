@@ -46,7 +46,10 @@
 
 ## 常用命令（在仓库根目录执行）
 - 后端测试：`uv run pytest -q`
+  - 要数据库的测试（端到端流水线、任务队列）默认跳过：起一个临时 Postgres、设 `TEST_DATABASE_URL`（库名必须含 test，会被清空）再跑，命令见 `tests/test_pipeline_db.py` 开头
+- 前端测试：`npm --prefix web test`（高亮与引文一致性和后端共用 `tests/fixtures/highlight_cases.json`）
 - 前端构建：`npm --prefix web run build`（依赖用 `--registry=https://registry.npmmirror.com` 安装）
+- 飞书标签有增减：标签底表下载成 Excel 后 `uv run python -I app/tags_import.py <xlsx> app/vocab/feishu_tags.json`，提交生成的 JSON
 - 本地整套：`deploy/build_local.sh` 后 `docker compose -f deploy/compose.yaml --env-file .env up -d`，访问 http://127.0.0.1:8000
   - 仓库路径含中文，Docker 不能直接在这里构建；build_local.sh 会先把构建上下文复制到 /tmp
 - 部署到 M豆：`uv run python deploy/mdou.py deploy -c <组件ID>`（源码上传、云端构建；同一应用 5 分钟内不要重复触发）

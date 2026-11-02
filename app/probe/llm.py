@@ -4,17 +4,16 @@
 """
 
 import asyncio
-import copy
 import json
 import statistics
 import time
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from app.llm.client import chat_endpoint, deep_merge, models_endpoint, sanitize
 from app.probe import jobs
 
 router = APIRouter()
@@ -51,35 +50,6 @@ class LlmProbeIn(BaseModel):
         if not names:
             raise ValueError("至少填写一个模型名")
         return names
-
-
-def chat_endpoint(base_url: str) -> str:
-    """服务地址可以只写域名、写到 /v1，或写全 /chat/completions。"""
-    base = base_url.strip().rstrip("/")
-    if base.endswith("/chat/completions"):
-        return base
-    path = urlparse(base).path.rstrip("/")
-    return f"{base}/v1/chat/completions" if not path else f"{base}/chat/completions"
-
-
-def models_endpoint(base_url: str) -> str:
-    return chat_endpoint(base_url)[: -len("/chat/completions")] + "/models"
-
-
-def deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-    merged = copy.deepcopy(base)
-    for key, value in extra.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = deep_merge(merged[key], value)
-        else:
-            merged[key] = copy.deepcopy(value)
-    return merged
-
-
-def sanitize(text: str, secret: str) -> str:
-    if secret:
-        text = text.replace(secret, "***")
-    return text[:400]
 
 
 async def _chat(

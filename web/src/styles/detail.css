@@ -1,0 +1,308 @@
+/* 场景卡详情（PLAN §7.4）：左栏拆招链，右侧页签；手机上改为上下排列 */
+
+.detail {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 18px 24px 60px;
+}
+
+.detail-head {
+  border-bottom: 1px solid var(--color-line);
+  padding-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.detail-title-row h1 {
+  font-size: 24px;
+  margin: 0;
+}
+
+.detail-title-row .back,
+.detail-title-row .nav-card,
+.detail-title-row .close {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-label);
+  font-size: var(--fs-small);
+}
+
+.detail-title-row .nav-card {
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  padding: 2px 8px;
+}
+
+.detail-meta {
+  margin: 0;
+  font-size: var(--fs-tag);
+}
+
+.detail-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.detail-body {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+
+.detail-left {
+  border-right: 1px solid var(--color-line);
+  padding: 16px 18px 16px 0;
+}
+
+.detail-left h3,
+.card-fields h3 {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--color-label);
+  margin: 0 0 8px;
+}
+
+.detail-right {
+  padding: 16px 0 16px 24px;
+  min-width: 0;
+}
+
+/* 拆招链：左边框引用块（对齐参考页"场景实例"） */
+.chain-node {
+  border-left: 3px solid var(--color-line);
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  font-size: var(--fs-small);
+}
+
+.chain-node.role-ctx {
+  border-left-color: #c7c7cc;
+}
+
+.chain-node.role-tp {
+  border-left-color: var(--tag-blue-border);
+}
+
+.chain-node.role-exp,
+.chain-node.role-why {
+  border-left-color: var(--dir-line);
+}
+
+.chain-node.role-imp {
+  border-left-color: var(--color-negative);
+}
+
+.chain-node.role-cmp,
+.chain-node.role-cope {
+  border-left-color: #8e8e93;
+}
+
+.chain-node.derived {
+  border-left-style: dashed;
+  border-left-color: var(--color-text-secondary);
+}
+
+.chain-node.hover,
+.chain-node.active {
+  background: var(--tag-blue-bg);
+}
+
+.chain-label {
+  font-weight: 600;
+  font-size: var(--fs-tag);
+  color: var(--color-label);
+}
+
+.chain-text {
+  margin: 2px 0;
+}
+
+.chain-link {
+  background: none;
+  border: none;
+  color: var(--color-brand);
+  padding: 0;
+  font-size: var(--fs-tag);
+  border-radius: 0;
+}
+
+.source-bars {
+  margin-top: 18px;
+}
+
+.src-row {
+  display: grid;
+  grid-template-columns: 1fr 86px 28px;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  background: none;
+  border: none;
+  color: var(--color-text);
+  padding: 3px 0;
+  border-radius: 0;
+  font-size: var(--fs-tag);
+  text-align: left;
+}
+
+.src-row.on .src-name {
+  color: var(--color-brand);
+  font-weight: 600;
+}
+
+.src-bar {
+  height: 8px;
+  background: var(--tag-gray-bg);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.src-bar span {
+  display: block;
+  height: 100%;
+  background: var(--color-brand);
+}
+
+.src-num {
+  text-align: right;
+  color: var(--color-text-secondary);
+}
+
+.side-block {
+  margin-top: 16px;
+  font-size: var(--fs-small);
+}
+
+.rel-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+/* 页签 */
+.tabs {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--color-line);
+  margin-bottom: 16px;
+}
+
+.tabs button {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--color-text);
+  padding: 8px 0;
+  font-size: var(--fs-body);
+}
+
+.tabs button.on {
+  font-weight: 600;
+  border-bottom-color: var(--color-nav-active);
+}
+
+/* 场景卡页签：与场景库详情同结构 */
+.card-fields section {
+  border-top: 1px solid var(--color-line);
+  padding: 14px 0;
+}
+
+.card-fields section:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.fields dt {
+  color: var(--color-label);
+}
+
+.fields dd {
+  margin: 0;
+}
+
+.story-title {
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+
+.story-para {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  gap: 12px;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+
+.story-para:hover {
+  background: var(--tag-gray-bg);
+}
+
+.story-para p {
+  margin: 0;
+}
+
+.para-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-content: flex-start;
+}
+
+.ref-chip {
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-fg);
+  border: 1px solid var(--tag-blue-border);
+  border-radius: 3px;
+  padding: 0 6px;
+  font-size: var(--fs-meta);
+}
+
+.ref-chip.derived {
+  background: #fff;
+  color: var(--color-text-secondary);
+  border-style: dashed;
+  border-color: var(--color-text-secondary);
+}
+
+@media (max-width: 900px) {
+  .detail {
+    padding: 12px 16px 40px;
+  }
+  .detail-body {
+    grid-template-columns: 1fr;
+  }
+  .detail-left {
+    border-right: none;
+    border-bottom: 1px solid var(--color-line);
+    padding-right: 0;
+  }
+  .detail-right {
+    padding-left: 0;
+  }
+  .story-para {
+    grid-template-columns: 1fr;
+  }
+  .fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+.side-text {
+  margin: 4px 0 0;
+}

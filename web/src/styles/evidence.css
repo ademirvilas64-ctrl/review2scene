@@ -1,0 +1,271 @@
+/* 口碑原文召回（PLAN §7.5）：左列表右阅读器；高亮编码见 §7.5 表 */
+
+.ev-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  overflow: hidden;
+  width: fit-content;
+}
+
+.seg button {
+  background: #fff;
+  color: var(--color-label);
+  border: none;
+  border-radius: 0;
+  padding: 5px 14px;
+}
+
+.seg button + button {
+  border-left: 1px solid var(--color-line);
+}
+
+.seg button.on {
+  background: var(--tag-blue-bg);
+  color: var(--color-brand);
+  font-weight: 600;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: var(--fs-tag);
+  margin: 12px 0 8px;
+}
+
+.ev-main {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  height: calc(100vh - 300px);
+  min-height: 480px;
+}
+
+.ev-left {
+  border-right: 1px solid var(--color-line);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ev-left > .meta {
+  padding: 6px 12px;
+  margin: 0;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.ev-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ev-list-inner {
+  position: relative;
+  width: 100%;
+}
+
+.ev-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+.ev-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  background: #fff;
+  color: var(--color-text);
+  border: none;
+  border-bottom: 1px solid var(--color-line);
+  border-left: 3px solid transparent;
+  border-radius: 0;
+  padding: 10px 12px;
+}
+
+.ev-row:hover {
+  background: #fbfbfd;
+}
+
+.ev-row.selected {
+  border-left-color: var(--color-brand);
+  background: #f7f8fe;
+}
+
+.ev-row-head {
+  font-size: var(--fs-small);
+}
+
+.ev-snippet {
+  font-size: var(--fs-small);
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.ev-hits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hit-chip {
+  font-size: var(--fs-meta);
+  background: var(--tag-gray-bg);
+  color: var(--tag-gray-fg);
+  border-radius: 3px;
+  padding: 0 5px;
+}
+
+.ev-loading {
+  padding: 12px;
+}
+
+.ev-reader {
+  overflow-y: auto;
+  min-height: 0;
+  padding: 14px 18px;
+}
+
+.reader-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-line);
+  padding-bottom: 10px;
+  font-size: var(--fs-small);
+}
+
+.reader-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reader-nav button {
+  padding: 2px 8px;
+  font-size: var(--fs-tag);
+}
+
+.reader-also {
+  font-size: var(--fs-tag);
+  color: var(--color-label);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.reader-section {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.reader-section h4 {
+  margin: 0 0 6px;
+  font-size: var(--fs-small);
+  color: var(--color-label);
+}
+
+.reader-text {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.9;
+  font-size: var(--fs-body);
+}
+
+.reader-body > button {
+  margin-top: 12px;
+}
+
+/* 高亮 */
+.hl {
+  border-radius: 2px;
+  padding: 0 1px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.hl-ctx {
+  background: #efeff3;
+}
+
+.hl-tp {
+  background: #eef2fe;
+  border-bottom: 1px solid var(--color-brand);
+}
+
+.hl-exp {
+  background: var(--dir-bg);
+}
+
+.hl-why {
+  background: var(--dir-bg);
+  border-bottom: 2px solid var(--dir-line);
+}
+
+.hl-imp {
+  background: #fbeff0;
+  border-bottom: 1px solid var(--color-negative);
+}
+
+.hl-cmp {
+  border-bottom: 1px dashed #8e8e93;
+}
+
+.hl-cope {
+  border-bottom: 1px dotted #3a3a3c;
+}
+
+.hl-counter.hl-exp,
+.hl-counter.hl-why,
+.hl-counter.hl-ctx,
+.hl-counter.hl-tp {
+  background: var(--anti-bg);
+  border-bottom-color: var(--anti-line);
+}
+
+.hl-dim {
+  opacity: 0.4;
+}
+
+.hl-current {
+  outline: 2px solid var(--color-nav-active);
+  outline-offset: 1px;
+}
+
+.hl-badge {
+  font-size: 10px;
+  line-height: 0;
+  color: var(--color-label);
+  margin-right: 2px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+@media (max-width: 900px) {
+  .ev-main {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .ev-left {
+    border-right: none;
+    border-bottom: 1px solid var(--color-line);
+    height: 420px;
+  }
+  .ev-reader {
+    overflow: visible;
+  }
+}

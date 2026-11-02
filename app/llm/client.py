@@ -2,17 +2,19 @@
 
 熔断状态持久化到 Postgres（全局共享，多个 worker 实例共用）。
 M2 新增：数据库熔断持久化，进程内状态只作快速路径缓存。
-缓存键 = sha256(服务地址 + 模型名 + 关键参数 + prompt 版本 + 输入文本)。
+缓存键 = sha256(服务地址 + 模型名 + 关键参数 + prompt 版本 + 输入文本)，缓存表见 extract.py（抽取）和 roles.py（其他角色）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -28,8 +30,16 @@ class LlmError(Exception):
     """不可重试的错误（400、解析失败等）。"""
 
 
+class LlmConfigError(LlmError):
+    """地址、Key 或模型名有误（401 / 403 / 404）：重试没用，要管理员到设置页改。"""
+
+
 class LlmRetryError(Exception):
     """可重试的错误（429、5xx、网络错误）。"""
+
+
+class LlmRateLimited(LlmRetryError):
+    """429：网关限流。服务本身没坏，只退避重试，不计入熔断（PLAN §8 v4.8）。"""
 
 
 class BreakerOpen(Exception):
@@ -92,6 +102,78 @@ async def _db_breaker_close() -> None:
         pass
 
 
+# ── 每分钟请求上限（PLAN §8 v4.8） ─────────────────────────────────────────
+# llm-center 每个 Key 每分钟最多 50 次，超了返回 429。按设置页的 llm_rpm 排队发请求，进程内生效
+# （worker 只有一个进程；多实例时各自限流，要把上限按实例数分摊）。
+
+class RateLimiter:
+    """滑动窗口：任意 60 秒内最多 rpm 次。rpm ≤ 0 表示不限。"""
+
+    def __init__(self, rpm: int = 0, window: float = 60.0) -> None:
+        self.rpm = rpm
+        self.window = window
+        self._sent: list[float] = []
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        if self.rpm <= 0:
+            return
+        async with self._lock:
+            while True:
+                now = time.monotonic()
+                self._sent = [t for t in self._sent if now - t < self.window]
+                if len(self._sent) < self.rpm:
+                    self._sent.append(now)
+                    return
+                await asyncio.sleep(self.window - (now - self._sent[0]) + 0.01)
+
+
+_limiter = RateLimiter()
+
+
+def set_rpm(rpm: int) -> None:
+    _limiter.rpm = rpm
+
+
+# ── 地址与参数 ──────────────────────────────────────────────────────────────
+
+def chat_endpoint(base_url: str) -> str:
+    """服务地址可以只写域名、写到 /v1，或写全 /chat/completions（设置页、检测页、worker 共用）。"""
+    base = base_url.strip().rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    path = urlparse(base).path.rstrip("/")
+    return f"{base}/v1/chat/completions" if not path else f"{base}/chat/completions"
+
+
+def models_endpoint(base_url: str) -> str:
+    return chat_endpoint(base_url)[: -len("/chat/completions")] + "/models"
+
+
+def deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def sanitize(text: str, secret: str, limit: int = 300) -> str:
+    """错误信息会进日志和研究页：网关有时把 Key 原样回显，先抹掉。"""
+    if secret:
+        text = text.replace(secret, "***")
+    return text[:limit]
+
+
+CONFIG_HINTS = {
+    401: "Key 不正确或已失效",
+    403: "这个 Key 没有调用该模型的权限",
+    404: "地址或模型名不对",
+}
+
+
 # ── 内部单次请求 ────────────────────────────────────────────────────────────
 
 async def _single_request(
@@ -100,26 +182,31 @@ async def _single_request(
     api_key: str,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    endpoint = base_url.rstrip("/")
-    if not endpoint.endswith("/chat/completions"):
-        sep = "" if endpoint.endswith("/") else "/"
-        endpoint = endpoint + sep + ("chat/completions" if endpoint.endswith("v1") else "v1/chat/completions")
-    resp = await client.post(
-        endpoint,
-        json=payload,
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=180.0,
-    )
-    if resp.status_code == 400:
-        raise LlmError(f"400: {resp.text[:300]}")
-    if resp.status_code in (429, 500, 502, 503, 504):
-        raise LlmRetryError(f"{resp.status_code}: {resp.text[:200]}")
-    if resp.status_code != 200:
-        raise LlmError(f"{resp.status_code}: {resp.text[:300]}")
+    try:
+        resp = await client.post(
+            chat_endpoint(base_url),
+            json=payload,
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=180.0,
+        )
+    except httpx.TransportError as exc:
+        # 连接失败、超时、连接被断开：按网关抖动处理，退避重试（PLAN §8）
+        raise LlmRetryError(sanitize(f"{type(exc).__name__}: {exc}", api_key)) from None
+    status = resp.status_code
+    if status in CONFIG_HINTS:
+        raise LlmConfigError(f"{status} {CONFIG_HINTS[status]}：{sanitize(resp.text, api_key, 200)}")
+    if status == 400:
+        raise LlmError(f"400: {sanitize(resp.text, api_key)}")
+    if status == 429:
+        raise LlmRateLimited(f"429: {sanitize(resp.text, api_key, 200)}")
+    if status == 408 or status >= 500:
+        raise LlmRetryError(f"{status}: {sanitize(resp.text, api_key, 200)}")
+    if status != 200:
+        raise LlmError(f"{status}: {sanitize(resp.text, api_key)}")
     try:
         return resp.json()
     except ValueError as exc:
-        raise LlmError(f"响应不是 JSON：{resp.text[:200]}") from exc
+        raise LlmError(f"响应不是 JSON：{sanitize(resp.text, api_key, 200)}") from exc
 
 
 # ── 公开接口 ─────────────────────────────────────────────────────────────────
@@ -150,11 +237,7 @@ async def chat(
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     extra = (thinking_on_params or {}) if thinking else (thinking_off_params or {})
-    for k, v in extra.items():
-        if isinstance(v, dict) and isinstance(payload.get(k), dict):
-            payload[k] = {**payload[k], **v}
-        else:
-            payload[k] = v
+    payload = deep_merge(payload, extra)
 
     async with httpx.AsyncClient() as client:
         last_err: Exception = LlmRetryError("未知错误")
@@ -164,11 +247,16 @@ async def chat(
             try:
                 if semaphore:
                     async with semaphore:
+                        await _limiter.acquire()
                         data = await _single_request(client, base_url, api_key, payload)
                 else:
+                    await _limiter.acquire()
                     data = await _single_request(client, base_url, api_key, payload)
                 _breaker_record_ok()
                 return data
+            except LlmRateLimited as exc:
+                last_err = exc
+                logger.warning("LLM 网关限流（第 %d 次），退避后重试：%s", attempt + 1, exc)
             except LlmRetryError as exc:
                 last_err = exc
                 _breaker_record_fail()
@@ -194,53 +282,3 @@ def make_cache_key(
         ensure_ascii=False, sort_keys=True,
     )
     return hashlib.sha256(blob.encode()).hexdigest()
-
-
-async def get_cached(cache_key: str) -> dict[str, Any] | None:
-    from app.db import aconnect
-    async with await aconnect() as conn:
-        cur = await conn.execute(
-            "SELECT result FROM extractions WHERE cache_key = %s AND result IS NOT NULL",
-            (cache_key,),
-        )
-        row = await cur.fetchone()
-    return row[0] if row else None
-
-
-async def save_extraction(
-    *,
-    review_id: int,
-    model_config_id: int | None,
-    prompt_version: str,
-    cache_key: str,
-    result: Any,
-    raw_output: str,
-    finish_reason: str,
-    input_tokens: int | None,
-    output_tokens: int | None,
-    latency_ms: int,
-    error: str | None = None,
-) -> int:
-    from app.db import aconnect
-    async with await aconnect() as conn:
-        cur = await conn.execute(
-            """
-            INSERT INTO extractions
-              (review_id, model_config_id, prompt_version, cache_key,
-               result, raw_output, finish_reason, input_tokens, output_tokens,
-               latency_ms, error)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (cache_key) DO UPDATE
-              SET result=EXCLUDED.result, error=EXCLUDED.error, latency_ms=EXCLUDED.latency_ms
-            RETURNING id
-            """,
-            (
-                review_id, model_config_id, prompt_version, cache_key,
-                json.dumps(result, ensure_ascii=False) if result else None,
-                raw_output, finish_reason, input_tokens, output_tokens,
-                latency_ms, error,
-            ),
-        )
-        row = await cur.fetchone()
-    return row[0]
-

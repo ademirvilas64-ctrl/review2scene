@@ -5,6 +5,7 @@ M0 结束后删除整个 app/probe 目录和 app/main.py 里的一行 include。
 """
 
 import secrets
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
@@ -16,7 +17,8 @@ def require_probe_token(x_probe_token: str | None = Header(default=None)) -> Non
     expected = get_settings().probe_token
     if not expected:
         raise HTTPException(status_code=404)
-    if not x_probe_token or not secrets.compare_digest(x_probe_token.encode(), expected.encode()):
+    given = unquote(x_probe_token or "")  # 前端按 URI 编码发送
+    if not given or not secrets.compare_digest(given.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="探测令牌不正确")
 
 

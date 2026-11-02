@@ -1,0 +1,204 @@
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { usePrefetchEvidence, useCard } from "../../api/queries";
+import CardFields from "../../components/detail/CardFields";
+import BreakdownChain from "../../components/detail/BreakdownChain";
+import SourceBars from "../../components/detail/SourceBars";
+import PolarityBadge from "../../components/card/PolarityBadge";
+import RelationBadge from "../../components/card/RelationBadge";
+import VehicleTags from "../../components/card/VehicleTags";
+import EvidencePanel from "../../components/evidence/EvidencePanel";
+import { isTyping } from "../../lib/keys";
+import { DEFAULT_DETAIL, detailSearch, parseDetail, type DetailState } from "../../lib/urlState";
+
+/**
+ * 场景卡详情（PLAN §7.4）：顶部主按钮"N 条口碑指向这张卡"一键切到口碑原文；
+ * 左栏拆招链、来源分布、反向声音、与场景库关系；右侧"场景卡 / 口碑原文"两个页签。
+ * 卡片、页签、节点、车型、口碑都写进链接，可以直接发给同事。
+ */
+export default function CardDetailPage() {
+  const params = useParams();
+  const studyId = Number(params.id);
+  const cardNo = params.cardNo ?? "";
+  const [sp, setSp] = useSearchParams();
+  const state = parseDetail(sp);
+  const navigate = useNavigate();
+  const { data: card, isLoading, error } = useCard(cardNo);
+  usePrefetchEvidence(cardNo);
+  const [hoverKeys, setHoverKeys] = useState<string[]>([]);
+  const listUrl = `/studies/${studyId}/cards`;
+
+  const search = sp.toString();
+  const setState = useCallback(
+    (patch: Partial<DetailState>, replace = false) => {
+      const next = { ...parseDetail(new URLSearchParams(search)), ...patch };
+      setSp(new URLSearchParams(detailSearch(next)), { replace });
+    },
+    [search, setSp],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !isTyping(e)) navigate(listUrl);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navigate, listUrl]);
+
+  if (isLoading) return <main className="page"><p className="hint">加载场景卡…</p></main>;
+  if (error || !card) {
+    return (
+      <main className="page">
+        <div className="error-box">{error ? (error as Error).message : "场景卡不存在"}</div>
+        <p><Link to={listUrl}>← 回到场景卡列表</Link></p>
+      </main>
+    );
+  }
+
+  const f = card.fields;
+  const openEvidence = (patch: Partial<DetailState> = {}) =>
+    setState({ tab: "evidence", view: "support", node: null, veh: null, review: null, ...patch });
+  const cardLink = (no: string) => `/studies/${studyId}/cards/${encodeURIComponent(no)}`;
+  const product = f.type === "产品" ? `产品：${f.productSubcategory}` : `概念：${f.productSubcategory}`;
+  const period = card.first_post && card.last_post
+    ? `${card.first_post.slice(0, 7)} ~ ${card.last_post.slice(0, 7)}`
+    : "";
+
+  return (
+    <main className={`detail dir-${card.direction === "正向" ? "pos" : "neg"}`}>
+      <header className="detail-head">
+        <div className="detail-title-row">
+          <Link to={listUrl} className="back"><ChevronLeft size={16} aria-hidden="true" />返回</Link>
+          <PolarityBadge polarity={card.polarity} direction={card.direction} />
+          <h1>{card.story.title}</h1>
+          <span className="spacer" />
+          {card.prev && (
+            <Link to={cardLink(card.prev.no)} className="nav-card" title={card.prev.title}>
+              <ChevronLeft size={14} aria-hidden="true" />{card.prev.short}
+            </Link>
+          )}
+          {card.next && (
+            <Link to={cardLink(card.next.no)} className="nav-card" title={card.next.title}>
+              {card.next.short}<ChevronRight size={14} aria-hidden="true" />
+            </Link>
+          )}
+          <Link to={listUrl} className="close" aria-label="关闭"><X size={18} /></Link>
+        </div>
+        <p className="meta detail-meta">
+          NO.{card.short} · {card.no} ·{" "}
+          {card.no_scene ? "场景未说明" : `${card.domain} / ${card.main_scene_label} · ${f.subScene} · ${f.stage}`} ·{" "}
+          {f.valueTheme} · <span className="tag tag-blue">{product}</span> · 主题「{card.theme}」
+          {card.point && ` · 要点「${card.point}」`}
+        </p>
+        <div className="detail-source">
+          <span className="cf-label">来源车型</span>
+          <VehicleTags vehicles={card.vehicles} limit={8} onPick={(sid) => openEvidence({ veh: sid })} />
+          <span className="spacer" />
+          <button onClick={() => openEvidence()}>{card.review_count} 条口碑指向这张卡 →</button>
+        </div>
+        <p className="meta">
+          {card.owner_count} 位车主{card.owner_count === 1 ? "（孤证）" : ""} · {card.vehicles.length} 款车型
+          {period && ` · ${period}`} · 与场景库：<RelationBadge relation={card.relation} refs={card.relation_refs} />
+        </p>
+      </header>
+
+      <div className="detail-body">
+        <aside className="detail-left">
+          <BreakdownChain
+            nodes={card.nodes}
+            missing={card.missing_roles}
+            hoverKeys={hoverKeys}
+            active={state.tab === "evidence" ? state.node : null}
+            onPick={(key) => openEvidence({ node: key })}
+          />
+          <SourceBars vehicles={card.vehicles} active={state.veh} onPick={(sid) => openEvidence({ veh: sid })} />
+          <div className="side-block">
+            {card.counter_count > 0 ? (
+              <button type="button" className="chain-link" onClick={() => openEvidence({ view: "counter" })}>
+                反向声音 {card.counter_count} 条 ›
+              </button>
+            ) : (
+              <span className="meta">反向声音 0 条</span>
+            )}
+          </div>
+          <div className="side-block">
+            <span className="cf-label">与场景库</span>
+            {card.relation === "新卡" ? (
+              <span>新卡（场景库里没有同类卡片）</span>
+            ) : (
+              <ul className="rel-list">
+                {card.relation_refs.map((r) => (
+                  <li key={r.id}>
+                    {card.relation === "补证据" ? "补证据" : "相关"} #{r.id} {r.title}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {card.point && (
+            <div className="side-block">
+              <span className="cf-label">同一要点</span>
+              <p className="side-text">
+                「{card.point}」{card.direction === "正向" ? "正向" : "负向"}共 {card.point_owners} 位车主，本卡 {card.owner_count} 位。
+              </p>
+              {card.no_scene && card.scene_note.no_scene !== undefined && (
+                <p className="side-text meta">
+                  其中 {card.scene_note.no_scene} 位没有说明场景
+                  {card.scene_note.scattered && card.scene_note.scattered.length > 0 && (
+                    <>
+                      ；另有车主提到了场景，但比较分散、不够单独成卡：
+                      {card.scene_note.scattered.slice(0, 5).map((x) => `${x.scene} ${x.owners} 位`).join("；")}
+                      {card.scene_note.scattered.length > 5 && ` 等 ${card.scene_note.scattered.length} 个场景`}
+                    </>
+                  )}
+                  。
+                </p>
+              )}
+              {card.versions.length > 0 && (
+                <ul className="rel-list">
+                  {card.versions.map((v) => (
+                    <li key={v.no}>
+                      <Link to={cardLink(v.no)}>{v.short}</Link> {v.scene} · {v.owners} 位
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {!card.no_scene && card.no_scene_count > 0 && (
+            <p className="meta side-block">
+              {card.point ? `同一要点另有 ${card.no_scene_count} 条口碑没有说明场景。` : `另有 ${card.no_scene_count} 条口碑提到「${card.theme}」，但没有说明场景。`}
+            </p>
+          )}
+        </aside>
+
+        <section className="detail-right">
+          <div className="tabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={state.tab === "card"}
+              className={state.tab === "card" ? "on" : ""}
+              onClick={() => setState({ ...DEFAULT_DETAIL })}
+            >
+              场景卡
+            </button>
+            <button
+              role="tab"
+              aria-selected={state.tab === "evidence"}
+              className={state.tab === "evidence" ? "on" : ""}
+              onClick={() => setState({ ...DEFAULT_DETAIL, tab: "evidence" })}
+            >
+              口碑原文 {card.review_count}
+            </button>
+          </div>
+          {state.tab === "card" ? (
+            <CardFields card={card} onHover={setHoverKeys} onPickNode={(key) => openEvidence({ node: key })} />
+          ) : (
+            <EvidencePanel card={card} studyId={studyId} state={state} setState={setState} />
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}
