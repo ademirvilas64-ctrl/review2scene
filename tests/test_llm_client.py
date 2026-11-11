@@ -128,3 +128,31 @@ def test_rate_limiter_spaces_requests(monkeypatch):
     asyncio.run(run())
     assert slept == [58.01]  # 第 3 次要等到第 1 次满 60 秒
     assert asyncio.run(llm.RateLimiter(rpm=0).acquire()) is None  # 0 表示不限
+
+
+def test_success_callback_runs_on_each_success(monkeypatch):
+    """调用成功时调 on_success 回调（worker 用它清研究页上的"暂停"提示）；出错时不调，撤掉后不再调。"""
+    calls = []
+    _gateway(monkeypatch, lambda request: httpx.Response(200, json=OK))
+
+    async def go():
+        token = llm.on_success.set(lambda: calls.append("ok"))
+        try:
+            for _ in range(2):
+                await llm.chat("https://gw.example.com/v1", KEY, "flash", [{"role": "user", "content": "hi"}], max_tokens=5)
+        finally:
+            llm.on_success.reset(token)
+        await llm.chat("https://gw.example.com/v1", KEY, "flash", [{"role": "user", "content": "hi"}], max_tokens=5)
+
+    asyncio.run(go())
+    assert calls == ["ok", "ok"]
+
+    _gateway(monkeypatch, lambda request: httpx.Response(401, json={"error": "bad key"}))
+
+    async def fail():
+        llm.on_success.set(lambda: calls.append("bad"))
+        await llm.chat("https://gw.example.com/v1", KEY, "flash", [{"role": "user", "content": "hi"}], max_tokens=5)
+
+    with pytest.raises(llm.LlmConfigError):
+        asyncio.run(fail())
+    assert calls == ["ok", "ok"]

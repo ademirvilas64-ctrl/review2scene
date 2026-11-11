@@ -1,0 +1,495 @@
+/* 标记、入库候选、多研究合并查看（PLAN §7.9、§7.10 v4.12） */
+
+/* ── 书签按钮 ── */
+.mark-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.mark-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.mark-button:hover {
+  background: var(--tag-gray-bg);
+  color: var(--color-brand);
+}
+
+.mark-button.on {
+  color: var(--color-brand);
+}
+
+.mark-button.on svg {
+  fill: currentColor;
+}
+
+.mark-who {
+  font-size: var(--fs-small);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* 已标记的卡：左边一道主色 */
+.card-face.marked {
+  box-shadow: inset 3px 0 0 var(--color-brand);
+}
+
+/* 页头「已标记 12 / 100」 */
+.mark-count {
+  font-size: var(--fs-small);
+  color: var(--color-label);
+  white-space: nowrap;
+}
+
+.mark-count b {
+  color: var(--color-brand);
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+
+/* 页面顶部的一行提醒（重算后有标记要看一下） */
+.mark-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-left: 3px solid var(--color-warn, #b7791f);
+  background: #fdf8ec;
+  padding: 8px 12px;
+  font-size: var(--fs-small);
+  margin-bottom: 12px;
+}
+
+.mark-alert a,
+.mark-alert .link-button {
+  margin-left: 4px;
+}
+
+.link-button {
+  border: none;
+  background: transparent;
+  color: var(--color-brand);
+  padding: 0;
+  font-size: inherit;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+/* ── 称呼弹层 ── */
+.mark-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 22, 40, 0.32);
+}
+
+.mark-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, calc(100vw - 32px));
+  padding: 24px;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(20, 22, 40, 0.18);
+}
+
+.mark-dialog h2 {
+  margin: 0;
+  font-size: var(--fs-card-title);
+}
+
+.mark-dialog p {
+  margin: 0;
+  font-size: var(--fs-tag);
+  line-height: 1.6;
+}
+
+.mark-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* ── 底部提示条 ── */
+.mark-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 14px 10px 18px;
+  border-radius: 6px;
+  background: #1f2233;
+  color: #fff;
+  font-size: var(--fs-small);
+  box-shadow: 0 8px 24px rgba(20, 22, 40, 0.24);
+}
+
+.mark-toast.error {
+  background: var(--color-negative);
+}
+
+.mark-toast-undo,
+.mark-toast-close {
+  border: none;
+  background: transparent;
+  color: #fff;
+  padding: 0 2px;
+}
+
+.mark-toast-undo {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.mark-toast-close {
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+/* ── 合并查看：卡顶上的来源行、分批显示 ── */
+.cf-source {
+  font-size: var(--fs-meta);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cf-source b {
+  font-weight: 600;
+  color: var(--color-label);
+}
+
+.merged-studies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 6px 0 0;
+  font-size: var(--fs-small);
+  color: var(--color-label);
+}
+
+/* ── 研究记录页：勾选研究后底部的操作条 ── */
+.study-check {
+  width: auto;
+}
+
+.result-table .col-check {
+  width: 32px;
+}
+
+.merge-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 10px 16px;
+  background: #fff;
+  border: 1px solid var(--color-brand);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(20, 22, 40, 0.1);
+  font-size: var(--fs-small);
+}
+
+/* ── 顶部导航里的数字 ── */
+.nav-count {
+  margin-left: 5px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--tag-blue-bg);
+  color: var(--color-brand);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  line-height: 18px;
+}
+
+/* ── 入库候选页 ── */
+.cand-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.cand-name {
+  border: none;
+  background: transparent;
+  color: var(--color-label);
+  padding: 0;
+  font-size: var(--fs-small);
+}
+
+.cand-name:hover {
+  color: var(--color-brand);
+}
+
+.cand-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 14px 0;
+  border-top: 1px solid var(--color-line);
+}
+
+.cand-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-tag);
+  color: var(--color-label);
+}
+
+.cand-filters select,
+.cand-filters input[type="date"] {
+  width: auto;
+  max-width: 220px;
+  padding: 4px 8px;
+  font-size: var(--fs-tag);
+}
+
+.cand-filters input[type="checkbox"] {
+  width: auto;
+}
+
+.cand-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  background: #fff;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  font-size: var(--fs-small);
+}
+
+.cand-table {
+  --cand-cols: 30px minmax(200px, 2.1fr) minmax(110px, 1fr) minmax(100px, 0.9fr) minmax(220px, 2.6fr)
+    minmax(120px, 1.1fr) 88px 70px minmax(110px, 0.9fr) 104px;
+  border-top: 1px solid var(--color-line);
+  font-size: var(--fs-small);
+}
+
+.cand-row {
+  display: grid;
+  grid-template-columns: var(--cand-cols);
+  column-gap: 12px;
+  align-items: start;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.cand-row > * {
+  min-width: 0;
+}
+
+.cand-row.head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  align-items: center;
+  padding: 8px;
+  background: #fff;
+  color: var(--color-label);
+  font-size: var(--fs-tag);
+  font-weight: 500;
+}
+
+.cand-bar + .cand-table .cand-row.head {
+  top: 46px;
+}
+
+.cand-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.cand-sort:hover,
+.cand-sort.on {
+  color: var(--color-brand);
+}
+
+.cand-body {
+  position: relative;
+}
+
+.cand-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+/* 行高固定（和 CandidatesPage 的 ROW 一致）：每格最多三四行，溢出截断，虚拟滚动才稳 */
+.cand-slot .cand-row {
+  height: 112px;
+  overflow: hidden;
+}
+
+.cand-row input[type="checkbox"] {
+  width: auto;
+  margin-top: 3px;
+}
+
+.cand-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cand-title a,
+.cand-title .cand-gone-title {
+  font-weight: 600;
+  color: var(--color-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cand-title a:hover {
+  color: var(--color-brand);
+}
+
+.cand-no {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.cand-clip {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cand-clip.story {
+  -webkit-line-clamp: 3;
+}
+
+.cand-one {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cand-sub {
+  font-size: var(--fs-meta);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cand-ops {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.cand-row.gone {
+  color: var(--color-text-secondary);
+  background: var(--tag-gray-bg);
+}
+
+.cand-row.gone .cand-gone-title {
+  color: var(--color-text-secondary);
+}
+
+.cand-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cand-flag.changed {
+  background: #fdf3d7;
+  color: #7a5200;
+}
+
+.cand-flag.note {
+  background: var(--tag-gray-bg);
+  color: var(--color-label);
+}
+
+.cand-flag.gone,
+.cand-flag.pending {
+  background: #e9e9ee;
+  color: var(--color-label);
+}
+
+.cand-flag .link-button {
+  font-size: var(--fs-meta);
+  flex: none;
+}
+
+.cand-more {
+  padding: 14px 8px;
+  text-align: center;
+}
+
+@media (max-width: 1100px) {
+  .cand-table {
+    overflow-x: auto;
+  }
+
+  .cand-row {
+    min-width: 1080px;
+  }
+}

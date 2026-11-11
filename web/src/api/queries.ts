@@ -3,7 +3,17 @@
 import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "./client";
-import type { CardDetail, CardList, EvidencePage, ReviewDetail, ThemeDetail, ThemeOverview } from "./types";
+import type {
+  CandidatePage,
+  CardDetail,
+  CardList,
+  EvidencePage,
+  MergedCardList,
+  ReviewDetail,
+  StudyMarks,
+  ThemeDetail,
+  ThemeOverview,
+} from "./types";
 
 export const EVIDENCE_PAGE = 30;
 
@@ -90,4 +100,56 @@ export function exportUrl(
 ): string {
   const sp = new URLSearchParams({ format, kind, cards: cardIds.join(","), nickname: String(nickname) });
   return `/api/studies/${studyId}/export?${sp}`;
+}
+
+/** 标记是大家共用的一份：每 30 秒同步一次，切回窗口时也同步（PLAN §7.9 v4.12）。 */
+const LIVE = { refetchInterval: 30_000, refetchOnWindowFocus: true } as const;
+
+/** 这几个研究里已标记的卡（卡面、详情页的书签用）。 */
+export function useStudyMarks(studyIds: number[]) {
+  const ids = studyIds.join(",");
+  return useQuery({
+    queryKey: ["marks", "by-study", ids],
+    queryFn: () => api<StudyMarks>(`/api/marks/by-study?studies=${ids}`),
+    enabled: studyIds.length > 0,
+    ...LIVE,
+  });
+}
+
+/** 顶部导航上的数字：一共标了多少张、有几张需要看一下。 */
+export function useMarkSummary() {
+  return useQuery({
+    queryKey: ["marks", "summary"],
+    queryFn: () => api<{ total: number; attention: number }>("/api/marks/summary"),
+    ...LIVE,
+  });
+}
+
+/** 入库候选：筛选排序在服务器上做，每批 100 行，滚到底接着取。search 形如 "?veh=1&sort=reviews" 或 ""。 */
+export function useCandidates(search: string) {
+  return useInfiniteQuery({
+    queryKey: ["marks", "list", search],
+    queryFn: ({ pageParam }) => {
+      const sp = new URLSearchParams(search);
+      if (pageParam) sp.set("cursor", String(pageParam));
+      const query = sp.toString();
+      return api<CandidatePage>(`/api/marks${query ? `?${query}` : ""}`);
+    },
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    placeholderData: (previous) => previous,
+    // 定时同步会把已经取过的每一批都重取一遍：滚得深了（超过 3 批）就只在切回窗口时同步
+    refetchInterval: (query) => ((query.state.data?.pages.length ?? 0) > 3 ? false : LIVE.refetchInterval),
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** 多研究合并查看（PLAN §7.10 v4.12）。 */
+export function useMergedCards(studyIds: number[]) {
+  const ids = studyIds.join(",");
+  return useQuery({
+    queryKey: ["merged-cards", ids],
+    queryFn: () => api<MergedCardList>(`/api/merged/cards?studies=${ids}`),
+    enabled: studyIds.length > 0,
+  });
 }

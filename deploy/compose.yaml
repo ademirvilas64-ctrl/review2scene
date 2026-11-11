@@ -2,6 +2,8 @@
 #   deploy/build_local.sh                                   # 先构建镜像 review2scene:local
 #   docker compose -f deploy/compose.yaml --env-file .env up -d
 # 加上小红书组件：在命令里加 --profile xhs
+# 三个组件都设了 restart: unless-stopped：电脑重启、Docker 重开后自动起来，不用再手动 up
+# （前提是 Docker Desktop 设了登录时自动启动）。手动 docker compose stop 过的不会自己起来。
 name: review2scene
 
 x-app-env: &app-env
@@ -12,6 +14,7 @@ x-app-env: &app-env
 services:
   db:
     image: docker.m.daocloud.io/library/postgres:16-bookworm
+    restart: unless-stopped
     environment:
       POSTGRES_USER: r2s
       POSTGRES_DB: r2s
@@ -28,6 +31,7 @@ services:
   web:
     image: review2scene:local
     pull_policy: never
+    restart: unless-stopped
     environment:
       <<: *app-env
       APP_ROLE: web
@@ -44,6 +48,7 @@ services:
   worker:
     image: review2scene:local
     pull_policy: never
+    restart: unless-stopped
     environment:
       <<: *app-env
       APP_ROLE: worker

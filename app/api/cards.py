@@ -16,14 +16,14 @@ from fastapi.responses import Response
 from app.api.common import PLATFORM_NAMES, mask_nickname, resolve_card, short_label
 from app.db import aconnect
 from app.export import review_url, to_csv
-from app.stages.quotes import snippet
+from app.scenes import basis_label, group_scene, no_scene, scene_text
+from app.marks import card_kind
+from app.stages.quotes import ROLE_PRIORITY, snippet
 from app.taxonomy import FIELD_NAMES, domain_of, scene_label
 
 router = APIRouter()
 
 ROLES = ("情境", "触点", "体验", "原因", "影响", "对照", "应对")
-# 同一句话命中多个节点时的着色优先级（PLAN §7.5）
-ROLE_PRIORITY = {"原因": 0, "体验": 1, "影响": 2, "应对": 3, "对照": 4, "触点": 5, "情境": 6}
 PAGE_SIZE = 50
 
 
@@ -68,18 +68,24 @@ async def card_detail(key: str) -> dict[str, Any]:
             "SELECT card_no, short_no, title FROM cards WHERE study_id=%s ORDER BY short_no", (ref["study_id"],),
         )
         siblings = await cur.fetchall()
-        # 同一要点、同一方向的其他场景版本（PLAN §6.4 第 5 条）
+        # 相关的卡（同一主题、同一方向）：
+        # - 通用卡：同一要点的其他场景版本（v4.10 前），以及包含这个要点的场景卡（v4.11）；
+        # - 场景卡（v4.11）：同一主题在其他场景的场景卡
         cur = await conn.execute(
             """
             SELECT o.card_no, o.short_no, o.title, o.main_scene, o.sub_scene, o.stage, o.owner_count
-            FROM cards c JOIN cards o ON o.study_id = c.study_id AND o.theme = c.theme AND o.point = c.point
+            FROM cards c JOIN cards o ON o.study_id = c.study_id AND o.theme = c.theme
                                      AND o.direction = c.direction AND o.id <> c.id
-            WHERE c.id = %s ORDER BY o.owner_count DESC, o.short_no
+            WHERE c.id = %s AND (
+                o.point = c.point
+                OR o.scene_note->'points' @> jsonb_build_array(jsonb_build_object('point', c.point))
+                OR (c.scene_note ? 'points' AND o.scene_note ? 'points'))
+            ORDER BY o.owner_count DESC, o.short_no
             """,
             (ref["id"],),
         )
         versions = [
-            {"no": a, "short": short_label(b), "title": t, "scene": _scene_text(m, sub, st), "owners": n}
+            {"no": a, "short": short_label(b), "title": t, "scene": scene_text(m, sub, st), "owners": n}
             for a, b, t, m, sub, st, n in await cur.fetchall()
         ]
 
@@ -109,8 +115,12 @@ async def card_detail(key: str) -> dict[str, Any]:
         "study": {"id": study_id, "short_id": study_short},
         "theme": theme, "polarity": polarity, "direction": direction, "aspect": aspect,
         "point": point, "point_owners": point_owners, "versions": versions,
-        "no_scene": main_scene is None, "scene_note": _scene_note(scene_note or {}),
-        "domain": domain_of(main_scene), "main_scene_label": scene_label(main_scene),
+        # 卡的种类：scene 场景卡（主题 × 场景，v4.11）| general 通用卡 | legacy v4.10 前按要点拆场景版本的卡
+        "kind": card_kind(main_scene, point, scene_note),
+        "scene_points": (scene_note or {}).get("points") or [],
+        "scene": group_scene(main_scene), "no_scene": no_scene(main_scene, scene_note, owner_count),
+        "scene_note": _scene_note(scene_note or {}),
+        "domain": domain_of(group_scene(main_scene)), "main_scene_label": scene_label(main_scene),
         "fields": {k: fields[k] for k in FIELD_NAMES}, "category": category,
         "story": {"title": title, "paragraphs": paragraphs},
         "nodes": nodes,
@@ -126,21 +136,21 @@ async def card_detail(key: str) -> dict[str, Any]:
     }
 
 
-def _scene_text(main: str | None, sub: str | None, stage: str | None) -> str:
-    return f"{scene_label(main)} › {sub} › {stage}" if main else "场景未说明"
-
-
 def _scene_note(note: dict[str, Any]) -> dict[str, Any]:
-    """场景未说明的卡：没说明场景的车主数，零散场景（各几位车主）。"""
+    """场景说明：依据（原文句子或购车用途，各几位车主）；通用卡另有没说明场景的、特殊情形的车主数和零散场景。
+    v4.10 前"场景未说明"的卡只有 no_scene 和 scattered（零散场景是场景单元）。"""
     if not note:
         return {}
-    return {
-        "no_scene": note.get("no_scene", 0),
-        "scattered": [
-            {"scene": _scene_text(s.get("main"), s.get("sub"), s.get("stage")), "owners": s.get("owners", 0)}
-            for s in note.get("scattered") or []
-        ],
-    }
+    out: dict[str, Any] = {k: note[k] for k in ("no_scene", "general", "stated") if k in note}
+    out["scattered"] = [
+        {"scene": scene_text(s.get("main"), s.get("sub"), s.get("stage")), "owners": s.get("owners", 0)}
+        for s in note.get("scattered") or []
+    ]
+    out["basis"] = [
+        {"kind": b.get("kind", "text"), "label": basis_label(b), "review": b.get("review"), "owners": b.get("owners", 0)}
+        for b in note.get("basis") or []
+    ]
+    return out
 
 
 async def _node_labels(conn, card_id: int) -> dict[str, dict[str, str]]:

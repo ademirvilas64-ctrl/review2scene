@@ -20,7 +20,8 @@ export interface CardGroup {
   points?: PointGroup[];
 }
 
-export const NO_SCENE = "场景未说明";
+export const GENERAL_SCENE = "通用 / 特殊场景";
+const TAIL_NEEDS = ["其他", "未填"];
 
 function collect(cards: CardFace[], keyOf: (c: CardFace) => string[]): Map<string, CardFace[]> {
   const groups = new Map<string, CardFace[]>();
@@ -39,17 +40,29 @@ function bySize(a: CardGroup, b: CardGroup): number {
 }
 
 function byOwners(a: CardFace, b: CardFace): number {
-  return b.owner_count - a.owner_count || a.short_no - b.short_no;
+  return b.owner_count - a.owner_count || byNo(a, b);
 }
 
-/** 卡上的场景说明：主场景 › 子场景 › 用车阶段，没说明场景的写"场景未说明"。 */
+/** 按编号排；合并查看时几个研究都有 01 号，先按研究排。 */
+function byNo(a: CardFace, b: CardFace): number {
+  return (a.study_id ?? 0) - (b.study_id ?? 0) || a.short_no - b.short_no;
+}
+
+/** 卡上的场景写法：v4.10 起只有用车场景；之前的卡是 主场景 › 子场景 › 用车阶段，场景为空的写"场景未说明"。 */
 export function sceneText(c: CardFace): string {
-  return c.no_scene || !c.main_scene ? NO_SCENE : `${c.main_scene_label} › ${c.sub_scene} › ${c.stage}`;
+  if (!c.main_scene) return "场景未说明";
+  return c.sub_scene ? `${c.main_scene_label} › ${c.sub_scene} › ${c.stage}` : c.main_scene;
 }
 
-/** 主题内按"要点 + 方向"分组；要点归并之前的老研究没有要点，每张卡各成一组。 */
+/** 卡的需求类别（价值主题）；v4.10 前个别卡填了两个，按第一个算。 */
+export function needOf(c: CardFace): string {
+  return (c.value_theme || "").split(/[,，、]/)[0].trim() || "未填";
+}
+
+/** 主题内按"要点 + 方向"分组：v4.10 前同一要点的场景版本收在一组；场景卡（v4.11）和老研究没有要点的卡各成一组。 */
 export function pointGroups(cards: CardFace[]): PointGroup[] {
-  const groups = collect(cards, (c) => [`${c.point ?? `#${c.id}`}|${c.direction}`]);
+  // 合并查看时，不同研究里同名主题、同名要点的卡不折叠到一起（各自是一张完整的卡）
+  const groups = collect(cards, (c) => [`${c.study_id ?? ""}|${c.point ?? `#${c.id}`}|${c.direction}`]);
   return [...groups.entries()]
     .map(([key, list]) => {
       const [lead, ...rest] = [...list].sort(byOwners);
@@ -62,14 +75,19 @@ export function pointGroups(cards: CardFace[]): PointGroup[] {
         rest,
       };
     })
-    .sort((a, b) => b.owners - a.owners || a.lead.short_no - b.lead.short_no);
+    .sort((a, b) => b.owners - a.owners || byNo(a.lead, b.lead));
 }
 
 /**
- * 卡片分组（PLAN §7.3）：按主题时主题按提及车主数排序，主题内按要点分组、相似的场景版本折叠；
- * 按车型时多车型卡在每个来源车型下面都出现。
+ * 卡片分组（PLAN §7.3）：
+ * - 按场景（默认，v4.10）：只按用车场景一级分组，工作、家庭、个人在前，通用最后（sceneOrder）；组内按车主数、编号排。
+ * - 按需求类别（价值主题）：按卡数排，"其他"最后；组内按车主数、编号排。
+ * - 按主题：主题按提及车主数排序，主题内按要点分组、相似的场景版本折叠。
+ * - 按车型：多车型卡在每个来源车型下面都出现。
  */
-export function groupCards(cards: CardFace[], by: GroupBy, themes: CardList["themes"] = {}): CardGroup[] {
+export function groupCards(
+  cards: CardFace[], by: GroupBy, themes: CardList["themes"] = {}, sceneOrder: string[] = [],
+): CardGroup[] {
   if (by === "none") return [{ key: "all", title: "全部场景卡", subtitle: `${cards.length} 张`, cards }];
 
   if (by === "theme") {
@@ -79,10 +97,11 @@ export function groupCards(cards: CardFace[], by: GroupBy, themes: CardList["the
         const points = pointGroups(list);
         const info = themes[theme];
         const head = info ? [info.category, `${info.owners} 位车主提到`] : [];
+        const sceneCards = list.filter((c) => c.points?.length).length;
         return {
           key: theme,
           title: theme,
-          subtitle: [...head, `${list.length} 张卡`, `${points.length} 个要点`].join(" · "),
+          subtitle: [...head, `${list.length} 张卡`, ...(sceneCards ? [`其中场景卡 ${sceneCards} 张`] : [])].join(" · "),
           cards: points.flatMap((p) => [p.lead, ...p.rest]),
           points,
           weight: info?.owners ?? list.reduce((sum, c) => sum + c.owner_count, 0),
@@ -92,9 +111,32 @@ export function groupCards(cards: CardFace[], by: GroupBy, themes: CardList["the
       .map(({ weight: _weight, ...g }) => g);
   }
 
-  const keyOf: Record<Exclude<GroupBy, "none" | "theme">, (c: CardFace) => string[]> = {
-    scene: (c) => [c.no_scene || !c.main_scene ? NO_SCENE : `${c.main_scene_label} › ${c.sub_scene}`],
-    value: (c) => [c.user_value || "未填"],
+  if (by === "scene") {
+    const rank = (scene: string) => {
+      const i = sceneOrder.indexOf(scene);
+      return i >= 0 ? i : scene === GENERAL_SCENE ? Number.MAX_SAFE_INTEGER : sceneOrder.length;
+    };
+    return [...collect(cards, (c) => [c.scene]).entries()]
+      .map(([scene, list]) => {
+        const unstated = list.filter((c) => c.no_scene).length;
+        return {
+          key: scene,
+          title: scene,
+          subtitle: `${list.length} 张` + (unstated ? ` · 其中 ${unstated} 张车主大多没说明场景` : ""),
+          cards: [...list].sort(byOwners),
+        };
+      })
+      .sort((a, b) => rank(a.key) - rank(b.key) || a.title.localeCompare(b.title, "zh"));
+  }
+
+  if (by === "value") {
+    const tail = (need: string) => (TAIL_NEEDS.includes(need) ? 1 : 0);
+    return [...collect(cards, (c) => [needOf(c)]).entries()]
+      .map(([need, list]) => ({ key: need, title: need, subtitle: `${list.length} 张`, cards: [...list].sort(byOwners) }))
+      .sort((a, b) => tail(a.key) - tail(b.key) || bySize(a, b));
+  }
+
+  const keyOf: Record<"product" | "vehicle", (c: CardFace) => string[]> = {
     product: (c) => [`${c.type}：${c.product_subcategory || "未定"}`],
     vehicle: (c) => c.vehicles.map((v) => v.name),
   };
@@ -104,7 +146,7 @@ export function groupCards(cards: CardFace[], by: GroupBy, themes: CardList["the
       key,
       title: key,
       subtitle: `${list.length} 张`,
-      cards: [...list].sort((a, b) => a.short_no - b.short_no),
+      cards: [...list].sort(byNo),
     }))
     .sort(bySize);
 }

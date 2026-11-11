@@ -1,8 +1,11 @@
 import { Route, Routes } from "react-router";
 
+import MarkProvider from "./components/marks/MarkProvider";
 import TopBar from "./components/TopBar";
 import Home from "./routes/Home";
 import NotFound from "./routes/NotFound";
+import CandidatesPage from "./routes/candidates/CandidatesPage";
+import MergedCardsPage from "./routes/cards/MergedCardsPage";
 import ProbePage from "./routes/probe/ProbePage";
 import SettingsPage from "./routes/settings/SettingsPage";
 import CardDetailPage from "./routes/cards/CardDetailPage";
@@ -14,7 +17,7 @@ import ThemesPage from "./routes/studies/ThemesPage";
 
 export default function App() {
   return (
-    <>
+    <MarkProvider>
       <TopBar />
       <Routes>
         <Route path="/" element={<Home />} />
@@ -24,10 +27,12 @@ export default function App() {
         <Route path="/studies/:id/themes" element={<ThemesPage />} />
         <Route path="/studies/:id/cards" element={<CardListPage />} />
         <Route path="/studies/:id/cards/:cardNo" element={<CardDetailPage />} />
+        <Route path="/cards" element={<MergedCardsPage />} />
+        <Route path="/candidates" element={<CandidatesPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/probe" element={<ProbePage />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
-    </>
+    </MarkProvider>
   );
 }

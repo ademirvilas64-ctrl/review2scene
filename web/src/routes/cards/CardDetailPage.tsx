@@ -1,7 +1,8 @@
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { usePrefetchEvidence, useCard } from "../../api/queries";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { usePrefetchEvidence, useCard, useStudyMarks } from "../../api/queries";
+import type { CardDetail } from "../../api/types";
 import CardFields from "../../components/detail/CardFields";
 import BreakdownChain from "../../components/detail/BreakdownChain";
 import SourceBars from "../../components/detail/SourceBars";
@@ -9,13 +10,63 @@ import PolarityBadge from "../../components/card/PolarityBadge";
 import RelationBadge from "../../components/card/RelationBadge";
 import VehicleTags from "../../components/card/VehicleTags";
 import EvidencePanel from "../../components/evidence/EvidencePanel";
+import MarkButton from "../../components/marks/MarkButton";
+import { GENERAL_SCENE } from "../../lib/grouping";
 import { isTyping } from "../../lib/keys";
 import { DEFAULT_DETAIL, detailSearch, parseDetail, type DetailState } from "../../lib/urlState";
+
+/**
+ * 场景依据 / 场景说明（PLAN §7.3 v4.10）：归到具体场景的卡列出依据（原文句子点一下跳到原文高亮处，或购车用途）；
+ * 通用卡写明几位车主没说明场景、几位属于特殊情形、另有哪些零散场景。v4.10 前"场景未说明"的卡只有后两项。
+ */
+function SceneBlock({ card, onPick }: { card: CardDetail; onPick: (review: number) => void }) {
+  const note = card.scene_note;
+  const basis = note.basis ?? [];
+  const scattered = note.scattered ?? [];
+  const general = card.scene === GENERAL_SCENE;
+  // v4.10 前按场景单元出的卡没有场景说明，不显示这一块
+  if (!basis.length && !scattered.length && !(general && note.no_scene !== undefined)) return null;
+  return (
+    <div className="side-block">
+      <span className="cf-label">{general ? "场景说明" : "场景依据"}</span>
+      {general && note.no_scene !== undefined && (
+        <p className="side-text">
+          {note.no_scene} 位车主没说明场景{note.general ? `，${note.general} 位属于补能、停车等特殊情形` : ""}。
+        </p>
+      )}
+      {!general && note.stated !== undefined && <p className="side-text">{note.stated} 位车主说明了这个场景：</p>}
+      {basis.length > 0 && (
+        <ul className="basis-list">
+          {basis.map((b, i) => (
+            <li key={i}>
+              {b.kind === "text" && b.review !== null ? (
+                <button type="button" className="chain-link" title="看原文" onClick={() => onPick(b.review as number)}>
+                  {b.label}
+                </button>
+              ) : (
+                <span>{b.label}</span>
+              )}
+              {b.owners > 1 && <span className="meta"> · {b.owners} 位</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {scattered.length > 0 && (
+        <p className="side-text meta">
+          另有车主提到了场景，但比较分散、不够单独成卡：
+          {scattered.slice(0, 5).map((x) => `${x.scene} ${x.owners} 位`).join("；")}
+          {scattered.length > 5 && ` 等 ${scattered.length} 个场景`}。
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * 场景卡详情（PLAN §7.4）：顶部主按钮"N 条口碑指向这张卡"一键切到口碑原文；
  * 左栏拆招链、来源分布、反向声音、与场景库关系；右侧"场景卡 / 口碑原文"两个页签。
  * 卡片、页签、节点、车型、口碑都写进链接，可以直接发给同事。
+ * v4.12：标题旁是标记为入库候选的书签；从入库候选页、合并查看页点进来的，「返回」回到那一页。
  */
 export default function CardDetailPage() {
   const params = useParams();
@@ -27,15 +78,20 @@ export default function CardDetailPage() {
   const { data: card, isLoading, error } = useCard(cardNo);
   usePrefetchEvidence(cardNo);
   const [hoverKeys, setHoverKeys] = useState<string[]>([]);
-  const listUrl = `/studies/${studyId}/cards`;
+  const { data: marks } = useStudyMarks([studyId]);
+  const location = useLocation();
+  // 从哪个列表点进来的（入库候选、合并查看、带筛选的场景卡列表）；直接打开链接时回这个研究的场景卡列表
+  const back = (location.state as { from?: string } | null)?.from;
+  const linkState = back ? { from: back } : undefined;
+  const listUrl = back ?? `/studies/${studyId}/cards`;
 
   const search = sp.toString();
   const setState = useCallback(
     (patch: Partial<DetailState>, replace = false) => {
       const next = { ...parseDetail(new URLSearchParams(search)), ...patch };
-      setSp(new URLSearchParams(detailSearch(next)), { replace });
+      setSp(new URLSearchParams(detailSearch(next)), { replace, state: location.state });
     },
-    [search, setSp],
+    [search, setSp, location.state],
   );
 
   useEffect(() => {
@@ -72,22 +128,24 @@ export default function CardDetailPage() {
           <Link to={listUrl} className="back"><ChevronLeft size={16} aria-hidden="true" />返回</Link>
           <PolarityBadge polarity={card.polarity} direction={card.direction} />
           <h1>{card.story.title}</h1>
+          <MarkButton cardId={card.id} mark={marks?.marks.find((m) => m.card_id === card.id)} showLabel />
           <span className="spacer" />
           {card.prev && (
-            <Link to={cardLink(card.prev.no)} className="nav-card" title={card.prev.title}>
+            <Link to={cardLink(card.prev.no)} state={linkState} className="nav-card" title={card.prev.title}>
               <ChevronLeft size={14} aria-hidden="true" />{card.prev.short}
             </Link>
           )}
           {card.next && (
-            <Link to={cardLink(card.next.no)} className="nav-card" title={card.next.title}>
+            <Link to={cardLink(card.next.no)} state={linkState} className="nav-card" title={card.next.title}>
               {card.next.short}<ChevronRight size={14} aria-hidden="true" />
             </Link>
           )}
           <Link to={listUrl} className="close" aria-label="关闭"><X size={18} /></Link>
         </div>
         <p className="meta detail-meta">
-          NO.{card.short} · {card.no} ·{" "}
-          {card.no_scene ? "场景未说明" : `${card.domain} / ${card.main_scene_label} · ${f.subScene} · ${f.stage}`} ·{" "}
+          NO.{card.short} · {card.no} · {card.scene}
+          {f.subScene ? ` › ${f.subScene} › ${f.stage}` : ""}
+          {card.no_scene ? "（场景未说明）" : ""} ·{" "}
           {f.valueTheme} · <span className="tag tag-blue">{product}</span> · 主题「{card.theme}」
           {card.point && ` · 要点「${card.point}」`}
         </p>
@@ -136,37 +194,48 @@ export default function CardDetailPage() {
               </ul>
             )}
           </div>
-          {card.point && (
+          <SceneBlock card={card} onPick={(review) => openEvidence({ node: "ctx", review })} />
+          {card.kind === "scene" && (
             <div className="side-block">
-              <span className="cf-label">同一要点</span>
-              <p className="side-text">
-                「{card.point}」{card.direction === "正向" ? "正向" : "负向"}共 {card.point_owners} 位车主，本卡 {card.owner_count} 位。
-              </p>
-              {card.no_scene && card.scene_note.no_scene !== undefined && (
-                <p className="side-text meta">
-                  其中 {card.scene_note.no_scene} 位没有说明场景
-                  {card.scene_note.scattered && card.scene_note.scattered.length > 0 && (
-                    <>
-                      ；另有车主提到了场景，但比较分散、不够单独成卡：
-                      {card.scene_note.scattered.slice(0, 5).map((x) => `${x.scene} ${x.owners} 位`).join("；")}
-                      {card.scene_note.scattered.length > 5 && ` 等 ${card.scene_note.scattered.length} 个场景`}
-                    </>
-                  )}
-                  。
-                </p>
-              )}
+              <span className="cf-label">包含的要点</span>
+              <ul className="rel-list">
+                {card.scene_points.map((p) => (
+                  <li key={p.point}>{p.point} · {p.owners} 位</li>
+                ))}
+              </ul>
+              {card.versions.length > 0 && <p className="side-text meta">同一主题在其他场景的卡：</p>}
               {card.versions.length > 0 && (
                 <ul className="rel-list">
                   {card.versions.map((v) => (
                     <li key={v.no}>
-                      <Link to={cardLink(v.no)}>{v.short}</Link> {v.scene} · {v.owners} 位
+                      <Link to={cardLink(v.no)} state={linkState}>{v.short}</Link> {v.scene} · {v.owners} 位
                     </li>
                   ))}
                 </ul>
               )}
             </div>
           )}
-          {!card.no_scene && card.no_scene_count > 0 && (
+          {card.point && (
+            <div className="side-block">
+              <span className="cf-label">同一要点</span>
+              <p className="side-text">
+                「{card.point}」{card.direction === "正向" ? "正向" : "负向"}共 {card.point_owners} 位车主，本卡 {card.owner_count} 位。
+              </p>
+              {card.versions.length > 0 && (
+                <p className="side-text meta">{card.kind === "general" ? "这个要点还出现在这些场景卡里：" : "这个要点在其他场景的卡："}</p>
+              )}
+              {card.versions.length > 0 && (
+                <ul className="rel-list">
+                  {card.versions.map((v) => (
+                    <li key={v.no}>
+                      <Link to={cardLink(v.no)} state={linkState}>{v.short}</Link> {v.scene} · {v.owners} 位
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {card.scene !== GENERAL_SCENE && card.no_scene_count > 0 && (
             <p className="meta side-block">
               {card.point ? `同一要点另有 ${card.no_scene_count} 条口碑没有说明场景。` : `另有 ${card.no_scene_count} 条口碑提到「${card.theme}」，但没有说明场景。`}
             </p>

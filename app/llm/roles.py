@@ -1,6 +1,6 @@
 """按角色调用模型（PLAN §8）：主模型失败切备用、JSON 残缺修复一次、结果缓存。
 
-角色与设置页一致：extract 抽取、classify 分类与去重、theme_cell 主题与场景单元、
+角色与设置页一致：extract 抽取、classify 分类与去重、theme_cell 主题与用车场景、
 write_card 写卡、verify 校验。没单独配置的角色沿用"抽取"角色的模型。
 """
 
@@ -34,7 +34,7 @@ class BadOutput(ValueError):
 ROLE_NAMES = {
     "extract": "抽取",
     "classify": "分类与去重",
-    "theme_cell": "主题与场景单元",
+    "theme_cell": "主题与用车场景",
     "write_card": "写卡",
     "verify": "校验",
 }

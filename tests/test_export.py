@@ -7,8 +7,8 @@ import json
 from openpyxl import load_workbook
 
 from app.export import (
-    EXTRA_COLUMNS, FEISHU_COLUMNS, append_headers, append_rows, card_row, main_headers, split_cards,
-    stories_json, to_csv, to_xlsx,
+    EXTRA_COLUMNS, FEISHU_COLUMNS, MARK_COLUMNS, VOICE_COLUMNS, append_headers, append_rows, card_row, main_headers,
+    missing_required, pick_voices, split_cards, stories_json, to_csv, to_xlsx, voice_text,
 )
 from app.taxonomy import FIELD_NAMES
 
@@ -45,8 +45,11 @@ def test_columns_cover_26_fields_in_feishu_names():
     headers = main_headers(False)
     for name in ("市场级别", "车型定位", "用车场景", "子场景（可拓展）", "用车阶段", "用户价值KANO", "类别", "产品族"):
         assert name in headers
-    assert headers[-len(EXTRA_COLUMNS):] == EXTRA_COLUMNS
+    # 26 个字段在最前，后面依次是辅助列、典型原声；标记信息只有入库候选的导出带；昵称勾了才有，在最后
+    assert headers == [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + VOICE_COLUMNS
+    assert main_headers(False, marks=True) == headers + MARK_COLUMNS
     assert "车主昵称" not in headers and main_headers(True)[-1] == "车主昵称"
+    assert main_headers(True, marks=True)[-4:] == MARK_COLUMNS + ["车主昵称"]
 
 
 def test_card_row_values():
@@ -110,3 +113,121 @@ def test_card_without_scene_is_marked():
     assert row["用车场景"] == "" and row["场景说明"] == "车主未说明场景"
     item = json.loads(stories_json([card], False))[0]
     assert item["mainScene"] == "" and item["_provenance"]["sceneNote"] == "车主未说明场景"
+
+
+def test_scene_note_column_v410():
+    """v4.10：每张卡都有用车场景，子场景、用车阶段、KANO 留空；场景说明写依据或通用卡的说明。"""
+    general = sample_card(scene_note={
+        "no_scene": 5, "general": 1, "scattered": [{"main": "工作 - 工作代步", "owners": 2}],
+        "basis": [{"kind": "text", "quote": "小区车位很窄", "review": 1, "owners": 1}], "stated": 1,
+    })
+    general["fields"].update(subScene="", stage="", userValue="")
+    row = dict(zip(main_headers(False), card_row(general, False)))
+    assert (row["用车场景"], row["车型定位"], row["子场景（可拓展）"], row["用车阶段"], row["用户价值KANO"]) == (
+        "通用 / 特殊场景", "个人,家庭,工作", "", "", "")
+    assert row["场景说明"] == (
+        "5 位车主未说明场景；1 位属于补能、停车等特殊情形；零散场景：工作 - 工作代步 2 位；依据：「小区车位很窄」")
+
+    commute = sample_card(scene_note={
+        "basis": [{"kind": "text", "quote": "每天上下班单程 40 公里", "review": 2, "owners": 1},
+                  {"kind": "purpose", "purpose": "上下班", "owners": 2}], "stated": 3,
+    })
+    commute["fields"].update(mainScene="工作 - 工作代步", positioning="工作", subScene="", stage="")
+    row = dict(zip(main_headers(False), card_row(commute, False)))
+    assert row["场景说明"] == "依据：「每天上下班单程 40 公里」；购车用途：上下班"
+    item = json.loads(stories_json([commute], False))[0]
+    assert item["_provenance"]["sceneNote"] == row["场景说明"]
+
+
+def test_scene_card_points_in_export():
+    """场景卡（v4.11）没有单一要点，要点列写它包含的要点。"""
+    card = sample_card(point=None, scene_note={"points": [{"point": "后排宽敞", "owners": 5}, {"point": "三排够用", "owners": 2}]})
+    card["fields"].update(mainScene="家庭 - 中长途出游", positioning="家庭", subScene="", stage="")
+    row = dict(zip(main_headers(False), card_row(card, False)))
+    assert row["要点"] == "后排宽敞、三排够用"
+    assert json.loads(stories_json([card], False))[0]["_provenance"]["point"] == "后排宽敞、三排够用"
+
+
+def _review(rid, keys, day, owner, vehicle):
+    return {"id": rid, "keys": set(keys), "date": day, "owner": owner, "vehicle": vehicle}
+
+
+def test_pick_voices_prefers_other_owner_and_other_vehicle():
+    """典型原声（PLAN §9 v4.12）：命中环节多的在前，其次日期新的；第二条必须是另一位车主，优先另一款车。"""
+    from datetime import date
+
+    reviews = [
+        _review(1, "ab", date(2026, 7, 1), "u1", 101),
+        _review(2, "abc", date(2026, 6, 1), "u1", 101),   # 命中最多：第一条
+        _review(3, "ab", date(2026, 7, 3), "u1", 101),    # 同一位车主，不能当第二条
+        _review(4, "ab", date(2026, 7, 2), "u2", 101),    # 另一位车主，同款车
+        _review(5, "a", date(2026, 5, 1), "u3", 102),     # 另一位车主、另一款车：优先
+    ]
+    assert [r["id"] for r in pick_voices(reviews, "support")] == [2, 5]
+    # 没有另一款车的：退回另一位车主里排最前的
+    assert [r["id"] for r in pick_voices(reviews[:4], "support")] == [2, 4]
+    # 只有一位车主：只出一条，不凑数
+    assert [r["id"] for r in pick_voices(reviews[:3], "support")] == [2]
+    # 反向声音只取一条；命中数相同时取日期新的；没日期的排最后
+    assert [r["id"] for r in pick_voices([reviews[0], reviews[2], reviews[3]], "counter")] == [3]
+    assert [r["id"] for r in pick_voices([_review(9, "a", None, "u1", 101), _review(8, "a", date(2026, 1, 1), "u2", 101)], "counter")] == [8]
+    assert pick_voices([], "support") == [] and pick_voices([], "counter") == []
+
+
+VOICE = {
+    "lead": True, "tail": False, "text": "两边只剩十几公分。", "vehicle": "问界M9", "spec": "2026款",
+    "date": "2026-07", "nickname": "千纸鹤0", "url": "https://k.autohome.com.cn/detail/view_show0.html",
+}
+
+
+def test_voice_text_marks_cuts_and_hides_nickname_by_default():
+    assert voice_text(VOICE, False) == (
+        "…两边只剩十几公分。\n—— 问界M9 2026款，2026-07\nhttps://k.autohome.com.cn/detail/view_show0.html")
+    assert voice_text(VOICE, True).splitlines()[1] == "—— 问界M9 2026款，2026-07，千纸鹤0"
+    # 整句引用、没有款型和日期和链接：不加省略号，空的不留行
+    whole = {**VOICE, "lead": False, "tail": True, "spec": "", "date": "", "url": ""}
+    assert voice_text(whole, False) == "两边只剩十几公分。…\n—— 问界M9"
+
+
+def test_voice_and_mark_columns_in_row():
+    from datetime import datetime, timezone
+
+    card = sample_card(
+        voices={"support": [VOICE], "counter": [{**VOICE, "text": "停车很轻松。", "lead": False}]},
+        mark={"marked_at": datetime(2026, 11, 9, 17, 30, tzinfo=timezone.utc), "marker": "小王", "exported_at": None},
+    )
+    headers = main_headers(False, marks=True)
+    row = dict(zip(headers, card_row(card, False, marks=True)))
+    assert len(headers) == len(card_row(card, False, marks=True))
+    assert row["典型原声 1"].startswith("…两边只剩十几公分。") and "千纸鹤0" not in row["典型原声 1"]
+    assert row["典型原声 2"] == ""  # 只有一条支持的原声，第二格留空
+    assert row["反向声音"].startswith("停车很轻松。")
+    # 标记时间按北京时间写
+    assert (row["标记时间"], row["标记人"], row["上次导出时间"]) == ("2026-11-10 01:30", "小王", "")
+    assert headers[-3:] == MARK_COLUMNS
+    # 勾了昵称：昵称列在最后，落款也带
+    with_names = dict(zip(main_headers(True, marks=True), card_row(card, True, marks=True)))
+    assert main_headers(True, marks=True)[-1] == "车主昵称" and with_names["车主昵称"] == "千纸鹤0、fg小文"
+    assert "千纸鹤0" in with_names["典型原声 1"]
+    # 普通导出不带标记三列，没有原声的卡三格都空
+    plain = dict(zip(main_headers(False), card_row(sample_card(), False)))
+    assert not set(MARK_COLUMNS) & set(plain)
+    assert [plain[c] for c in VOICE_COLUMNS] == ["", "", ""]
+
+
+def test_missing_required_ignores_optional_columns():
+    """必填列缺失检查（PLAN §9 v4.12）：场景库允许为空的列（子场景、用车阶段、KANO 等）为空不算缺。"""
+    headers = main_headers(False, marks=True)
+    card = sample_card(voices={"support": [VOICE, VOICE], "counter": []}, mark={"marker": "小王"})
+    row = card_row(card, False, marks=True)
+    missing = missing_required(headers, row)
+    # 样例卡没填的必填字段会被点名；允许为空的列不会
+    assert "反向声音" not in missing and "上次导出时间" not in missing and "故事板" not in missing
+    assert "标记时间" in missing  # 样例里没给标记时间
+    blank = dict(zip(headers, row))
+    assert all(blank[h] in ("", None) for h in missing)
+    filled = [v if v not in ("", None) else "x" for v in row]
+    assert missing_required(headers, filled) == []
+    # 可选列全空也不算缺
+    only_optional = [("" if h in ("子场景（可拓展）", "用车阶段", "用户价值KANO", "原因") else "x") for h in headers]
+    assert missing_required(headers, only_optional) == []

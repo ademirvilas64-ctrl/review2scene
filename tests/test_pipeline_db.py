@@ -1,4 +1,4 @@
-"""端到端（要 Postgres）：用假模型跑完 抽取 → 主题与场景单元 → 要点归并 → 写卡 → 场景库比对 → 接口与导出。
+"""端到端（要 Postgres）：用假模型跑完 抽取 → 主题与用车场景 → 要点归并 → 写卡 → 场景库比对 → 接口与导出。
 
 M4 验收"高亮与引文逐字一致（含 emoji 样例）"的后端部分：接口给出的每个 UTF-16 位置，
 按浏览器的切法切出来都必须和库里的逐字引文一样。
@@ -26,8 +26,11 @@ pytestmark = pytest.mark.skipif(
     not TEST_URL or "test" not in TEST_URL.rsplit("/", 1)[-1], reason="需要 TEST_DATABASE_URL（库名含 test）",
 )
 
-SCENE_PARK = {"mainScene": "通用 / 特殊场景", "subScene": "复杂停车环境", "stage": "在车内 - 准备下车"}
-SCENE_TRIP = {"mainScene": "家庭 - 中长途出游", "subScene": "大家庭满员出行", "stage": "在车内 - 行驶中"}
+GENERAL = "通用 / 特殊场景"
+TRIP = "家庭 - 中长途出游"
+# 假的用车场景判定：主题 → (场景, 依据)。冰箱的依据按口碑原文取（第 2 条口碑的"带全家出门"和抽取出的情境节点是同一段）
+SCENE_BASIS = {"停车": (GENERAL, ("停车太难了", "老小区窄车位", "停车很轻松")),
+               "车载冰箱": (TRIP, ("带全家出门", "带娃神器")), "后排空间": (GENERAL, ())}
 
 # 口碑：(series_id, 作者, 购车价, [(分段名, 分数, 正文)])
 REVIEWS = [
@@ -105,21 +108,30 @@ async def fake_chat(base_url, api_key, model_name, messages, **kwargs):
     if system.startswith("你是汽车口碑分析员。下面是一个主题的最终要点表"):
         CALLS["assign"] = CALLS.get("assign", 0) + 1
         return _reply({"map": [{"i": p["i"], "point": p["p"]} for p in user["points"]]})
+    if system.startswith("你是汽车口碑分析员。下面是车主的体验"):
+        CALLS["aspect"] = CALLS.get("aspect", 0) + 1
+        items = []
+        for it in user["items"]:
+            if it["theme"] == "停车":
+                aspect = "窄车位下车难" if it["polarity"] in ("不满", "不及预期") else "影像看得清"
+            else:
+                aspect = "冷热饮随取" if it["theme"] == "车载冰箱" else "宽松"
+            items.append({"i": it["i"], "aspect": aspect})
+        return _reply({"items": items})
     if system.startswith("你是汽车口碑分析员"):
         CALLS["classify"] = CALLS.get("classify", 0) + 1
         return _reply({"map": [{"i": t["i"], "theme": "车载冰箱" if "冰箱" in t["tp"] else t["tp"]}
                                for t in user["touchpoints"]]})
-    if system.startswith("你是智能座舱场景研究员。根据每条体验"):
+    if system.startswith("你是智能座舱场景研究员。下面是若干条车主口碑"):
         CALLS["scene"] = CALLS.get("scene", 0) + 1
         items = []
-        for it in user["items"]:
-            if it["theme"] == "停车":
-                neg = it["polarity"] in ("不满", "不及预期")
-                items.append({"i": it["i"], **SCENE_PARK, "aspect": "窄车位下车难" if neg else "影像看得清"})
-            elif it["theme"] == "车载冰箱":
-                items.append({"i": it["i"], **SCENE_TRIP, "aspect": "冷热饮随取"})
-            else:
-                items.append({"i": it["i"], "mainScene": None, "subScene": None, "stage": None, "aspect": "宽松"})
+        for review in user["reviews"]:
+            text = "".join(s["text"] for s in review["sections"])
+            assert isinstance(review["purposes"], list)
+            for e in review["experiences"]:
+                scene, bases = SCENE_BASIS[e["theme"]]
+                basis = next((b for b in bases if b in text), None)
+                items.append({"i": e["i"], "scene": scene, "basis": basis, "purpose": None})
         return _reply({"items": items})
     if system.startswith("你是智能座舱场景研究员，把一组车主体验写成"):
         CALLS["write_card"] = CALLS.get("write_card", 0) + 1
@@ -132,7 +144,9 @@ async def fake_chat(base_url, api_key, model_name, messages, **kwargs):
         titles = {"车载冰箱": "长途带娃路上的冷饮与温水", "后排空间": "后排两个孩子也宽松"}
         title = titles.get(user["theme"]) or ("窄车位停好后，家人下车难" if user["direction"] == "负向" else "大车停车，全景影像帮大忙")
         if user["theme"] == "后排空间":
-            assert user["scene"] is None  # 车主没说明场景的要点照样出卡
+            assert user["scene"] == {"mainScene": GENERAL, "positioning": "个人,家庭,工作", "note": "车主大多没有交代具体场景"}
+        else:
+            assert "note" not in user["scene"] and "user_value_hint" not in user
         return _reply({
             "title": title,
             "paragraphs": [{"text": "带着家人出门。", "refs": p1}, {"text": "体验和原因。", "refs": ["exp", "r1"]},
@@ -141,7 +155,7 @@ async def fake_chat(base_url, api_key, model_name, messages, **kwargs):
             "breakdown": {"exp": {"text": "体验概括", "ids": by_role.get("体验", [])},
                           "reasons": [{"text": "原因概括", "ids": by_role.get("原因", [])}]},
             "mainRole": "车主 - 中年家长", "mainSeat": "主驾", "otherRoles": "孩子", "otherSeats": "二排",
-            "valueTheme": "关怀陪伴" if fridge else "安全安心", "userValue": user["user_value_hint"],
+            "valueTheme": "关怀陪伴" if fridge else "安全安心",
             "type": "概念", "productSubcategory": "出行补给管家" if fridge else "泊车安全",
             "conceptCategory": "概念 - 出游探索" if fridge else "概念 - 全场景安全",
         })
@@ -191,6 +205,7 @@ def pipeline(monkeypatch, make_client):
                 conn.execute("INSERT INTO review_sections (review_id, seq, name, score, body) VALUES (%s,%s,%s,%s,%s)",
                              (rid, seq, name, score, body))
             review_ids.append(rid)
+        conn.execute("UPDATE reviews SET purposes = '[\"接送小孩\"]' WHERE id = %s", (review_ids[2],))
 
     import app.llm.roles as roles
     import app.taxonomy as taxonomy
@@ -241,9 +256,20 @@ def test_pipeline_quotes_and_highlights(pipeline):
     assert park["point"] == "窄车位下车" and park["point_owners"] == 3 and not park["no_scene"]
     assert [v["name"] for v in park["vehicles"]] == ["问界M9", "蔚来ES8"]
     assert park["relation"] == "有相关" or park["relation"] == "补证据"
+    assert park["scene"] == GENERAL and park["scene_basis"] in {"「停车太难了」", "「老小区窄车位」"}
     space = titles["后排两个孩子也宽松"]
-    assert space["no_scene"] and space["main_scene"] is None and space["point"] == "后排宽敞度"
+    # 车主没说明场景：归通用，卡面写"场景未说明"
+    assert space["no_scene"] and space["scene"] == GENERAL and space["main_scene"] == GENERAL
+    assert space["point"] == "后排宽敞度" and space["scene_basis"] is None
+    fridge = titles["长途带娃路上的冷饮与温水"]
+    assert fridge["scene"] == TRIP and fridge["owner_count"] == 2 and fridge["sub_scene"] is None
+    # 场景卡（v4.11）：主题 × 场景，2 位车主够门槛，不按要点切，卡上列出包含的要点
+    assert fridge["point"] is None and fridge["points"] == [{"point": "冷热饮", "owners": 2}]
+    assert park["points"] is None and space["points"] is None
+    assert fridge["user_value"] is None and fridge["value_theme"] == "关怀陪伴"
+    assert listing["scene_order"][0] == "工作 - 工作代步" and listing["scene_order"][-1] == GENERAL
     assert listing["coverage"]["total"] == 4
+    assert {"name": GENERAL, "count": 3} in listing["coverage"]["scene"]
     assert listing["themes"]["停车"] == {"category": "驾驶辅助与安全", "owners": 4}
     assert listing["visible_points"] == 10
 
@@ -276,8 +302,9 @@ def test_node_filter_and_also_supports(pipeline):
     client, study_id = pipeline["client"], pipeline["study_id"]
     listing = client.get(f"/api/studies/{study_id}/cards").json()
     park = next(c for c in listing["items"] if c["title"] == "窄车位停好后，家人下车难")
+    # 情境节点：抽取出的"老小区窄车位"（也是第 2 条口碑的场景依据），加上另两条口碑的场景依据
     ev = client.get(f"/api/cards/{park['no']}/evidence", params={"node": "ctx"}).json()
-    assert ev["total"] == 1 and all(m["key"] == "ctx" for i in ev["items"] for m in i["snippet"]["marks"])
+    assert ev["total"] == 3 and all(m["key"] == "ctx" for i in ev["items"] for m in i["snippet"]["marks"])
     facets = {f["key"]: f["reviews"] for f in ev["facets"]["nodes"]}
     assert facets["exp"] == 3 and facets["r1"] == 3
     veh = client.get(f"/api/cards/{park['no']}/evidence", params={"vehicle": 102}).json()
@@ -390,6 +417,11 @@ def test_theme_overview(pipeline):
     assert points["窄车位下车"]["neg_owners"] == 3 and points["窄车位下车"]["neg_passing"]
     assert points["窄车位下车"]["neg_quote"] in {"停车太难了", "下车开门很难"}
     assert [c["title"] for c in points["全景影像"]["cards"]] == ["大车停车，全景影像帮大忙"]
+    # 场景卡挂到它包含的要点下面
+    fridge = client.get(f"/api/studies/{study_id}/theme", params={"name": "车载冰箱"}).json()
+    linked = fridge["points"][0]["cards"]
+    assert [(c["scene_card"], c["point_owners"], c["owners"]) for c in linked] == [(True, 2, 2)]
+    assert fridge["unlinked_cards"] == []
     assert detail["scenes"][0]["owners"] == 4 and detail["no_scene_owners"] == 0
     assert client.get(f"/api/studies/{study_id}/theme", params={"name": "不存在"}).status_code == 404
 
@@ -408,9 +440,52 @@ def test_card_detail_versions_and_scene_note(pipeline):
     items = client.get(f"/api/studies/{study_id}/cards").json()["items"]
     space = next(c for c in items if c["title"] == "后排两个孩子也宽松")
     detail = client.get(f"/api/cards/{space['no']}").json()
-    assert detail["no_scene"] and detail["scene_note"] == {"no_scene": 1, "scattered": []}
+    assert detail["no_scene"] and detail["scene"] == GENERAL
+    assert detail["scene_note"] == {"no_scene": 1, "general": 0, "stated": 0, "scattered": [], "basis": []}
     assert detail["point"] == "后排宽敞度" and detail["versions"] == []
     resp = client.get(f"/api/studies/{study_id}/export", params={"format": "csv", "cards": str(space["id"])})
     rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8-sig"))))
     row = dict(zip(rows[0], rows[1]))
-    assert row["场景说明"] == "车主未说明场景" and row["用车场景"] == "" and row["要点"] == "后排宽敞度"
+    assert row["场景说明"] == "1 位车主未说明场景" and row["用车场景"] == GENERAL and row["要点"] == "后排宽敞度"
+    assert row["车型定位"] == "个人,家庭,工作" and row["子场景（可拓展）"] == "" and row["用户价值KANO"] == ""
+
+    fridge = next(c for c in items if c["title"] == "长途带娃路上的冷饮与温水")
+    detail = client.get(f"/api/cards/{fridge['no']}").json()
+    assert detail["kind"] == "scene" and detail["scene_points"] == [{"point": "冷热饮", "owners": 2}]
+    assert client.get(f"/api/cards/{space['no']}").json()["kind"] == "general"
+    assert not detail["no_scene"] and detail["scene_note"]["stated"] == 2
+    assert sorted(b["label"] for b in detail["scene_note"]["basis"]) == ["「带全家出门」", "「带娃神器」"]
+    assert all(b["kind"] == "text" and b["review"] in pipeline["review_ids"] for b in detail["scene_note"]["basis"])
+    resp = client.get(f"/api/studies/{study_id}/export", params={"format": "csv", "cards": str(fridge["id"])})
+    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8-sig"))))
+    row = dict(zip(rows[0], rows[1]))
+    assert row["用车场景"] == TRIP and row["车型定位"] == "家庭" and row["用车阶段"] == "" and row["要点"] == "冷热饮"
+    assert row["场景说明"].startswith("依据：「") and row["用户价值KANO"] == ""
+
+
+def test_scene_basis_nodes(pipeline):
+    """场景依据挂成体验的"情境"节点：和抽取出的情境节点是同一段原文时直接用那个节点，不重复插入。"""
+    client = pipeline["client"]
+    with psycopg.connect(TEST_URL) as conn:
+        rows = conn.execute(
+            "SELECT e.theme, e.main_scene, n.role, n.quote FROM experiences e "
+            "LEFT JOIN experience_nodes n ON n.id = e.scene_node_id ORDER BY e.id").fetchall()
+        dup = conn.execute(
+            "SELECT count(*) FROM (SELECT experience_id, section_seq, start_pos, end_pos FROM experience_nodes "
+            "WHERE role = '情境' GROUP BY 1, 2, 3, 4 HAVING count(*) > 1) d").fetchone()[0]
+    stated = [(theme, scene, role, quote) for theme, scene, role, quote in rows if quote]
+    assert ("车载冰箱", TRIP, "情境", "带全家出门") in stated and ("车载冰箱", TRIP, "情境", "带娃神器") in stated
+    assert ("后排空间", None, None, None) in rows and dup == 0
+    review = client.get(f"/api/reviews/{pipeline['review_ids'][2]}").json()
+    assert review["purposes"] == ["接送小孩"]
+    with psycopg.connect(TEST_URL) as conn:
+        notes = conn.execute("SELECT stage_notes->'theme_cell' FROM studies WHERE id=%s", (pipeline["study_id"],)).fetchone()[0]
+    assert (notes["specific"], notes["general"], notes["no_scene"], notes["basis_rejected"]) == (2, 4, 1, 0)
+
+
+def test_needs_summary(pipeline):
+    client, study_id = pipeline["client"], pipeline["study_id"]
+    needs = {n["value_theme"]: n for n in client.get(f"/api/studies/{study_id}/themes").json()["needs"]}
+    assert needs["安全安心"]["cards"] == 3 and needs["安全安心"]["pos_cards"] == 2 and needs["安全安心"]["neg_cards"] == 1
+    assert needs["关怀陪伴"]["cards"] == 1 and needs["关怀陪伴"]["owners"] == 2
+    assert needs["安全安心"]["themes"][0] == {"theme": "停车", "cards": 2}

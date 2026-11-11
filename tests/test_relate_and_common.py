@@ -30,13 +30,30 @@ def test_highly_similar_card_in_same_unit_is_evidence():
     assert relation == "补证据" and refs[0]["id"] == "68"
 
 
-def test_same_unit_different_focus_is_related():
-    relation, refs = classify(card(title="全景影像看得清", pain="影像清晰", insight="大车停车靠影像"), LIBRARY)
-    assert relation == "有相关" and refs[0]["id"] == "68"
+def test_same_scene_with_some_overlap_is_related():
+    relation, refs = classify(card(title="大车窄车位停车费劲", pain="窄车位停车难", insight="大车停车需要辅助"), LIBRARY)
+    assert relation == "有相关" and [r["id"] for r in refs] == ["68"]
 
 
-def test_same_topic_other_unit_is_related():
-    relation, refs = classify(card(stage="在车内 - 短时驻车", title="临停时提醒开门",
+def test_same_scene_alone_is_not_related():
+    """v4.10 只判用车场景：一个场景下场景库有十几张卡，同场景但文字不沾边的不算相关（ES8 验证时 300 张全成了"有相关"）。"""
+    assert classify(card(title="全景影像看得清", pain="影像清晰", insight="大车停车靠影像"), LIBRARY) == ("新卡", [])
+    # 同场景里的同主题卡：文字不像也算相关
+    relation, refs = classify(card(title="全景影像看得清", pain="影像清晰", insight="大车停车靠影像",
+                                   productSubcategory="停车开门预警"), LIBRARY)
+    assert relation == "有相关" and [r["id"] for r in refs] == ["192"]
+
+
+def test_same_scene_is_compared_without_sub_scene_and_stage():
+    """v4.10 只判到用车场景：同一个用车场景里的卡都参与比对，不再要求子场景、阶段相同。"""
+    relation, refs = classify(card(subScene="", stage="", title="窄车位停车要揉好几把",
+                                   story="[窄车位停车要揉好几把]\n\n老小区车位很窄，车身又大，要来回揉好几把才能停进去。",
+                                   pain="窄车位停车要揉好几把", insight="大车在窄车位停车需要辅助"), LIBRARY)
+    assert relation == "补证据" and refs[0]["id"] == "68"
+
+
+def test_same_topic_other_scene_is_related():
+    relation, refs = classify(card(mainScene="家庭 - 中长途出游", subScene="", stage="", title="临停时提醒开门",
                                    productSubcategory="停车开门预警"), LIBRARY)
     assert relation == "有相关" and [r["id"] for r in refs] == ["192"]
 
@@ -46,13 +63,24 @@ def test_unrelated_is_new():
 
 
 def test_coverage_warnings():
-    cards = [{"direction": "正向", "value_theme": "身份地位", "domain": "家庭", "stage": "在车内 - 行驶中"}] * 9 + [
-        {"direction": "负向", "value_theme": "便利效率", "domain": "工作", "stage": "在车内 - 行驶中"}]
+    cards = [{"direction": "正向", "value_theme": "身份地位", "domain": "家庭", "scene": "家庭 - 中长途出游"}] * 9 + [
+        {"direction": "负向", "value_theme": "便利效率", "domain": "工作", "scene": "工作 - 工作代步"}]
     cov = coverage(cards, Counter({"最满意": 5, "智能化": 2}))
     text = "；".join(cov["warnings"])
     assert "身份地位、品质品味、社交价值" in text and "「家庭」定位" in text and "负向卡只占 10%" in text
     assert cov["section"][0] == {"name": "最满意", "count": 5}
+    assert cov["scene"][0] == {"name": "家庭 - 中长途出游", "count": 9}
     assert coverage([], None)["warnings"] == []
+
+
+def test_coverage_leaves_general_out_of_domain_skew():
+    """通用卡（车辆属性话题大多在这里）不算进定位偏斜；老研究里场景为空的卡按通用算。"""
+    cards = [{"direction": "正向", "value_theme": "品质品味", "domain": "通用", "scene": "通用 / 特殊场景"}] * 8 + [
+        {"direction": "负向", "value_theme": "便利效率", "domain": "家庭", "scene": "家庭 - 中长途出游"},
+        {"direction": "负向", "value_theme": "便利效率", "domain": "工作", "scene": None}]
+    cov = coverage(cards)
+    assert not any("定位" in w for w in cov["warnings"])
+    assert {"name": "通用 / 特殊场景", "count": 9} in cov["scene"]
 
 
 def test_mask_nickname():

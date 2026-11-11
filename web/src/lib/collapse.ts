@@ -1,15 +1,15 @@
 /**
- * 场景卡分组的收起状态（PLAN §7.3 v4.7）：按研究 + 分组方式分别记，存在 sessionStorage 里，
+ * 场景卡分组的收起状态（PLAN §7.3 v4.7）：按研究（合并查看时按那一组研究）+ 分组方式分别记，存在 sessionStorage 里，
  * 进卡片详情再返回时保持不变；关掉标签页后回到默认的全部展开。
  */
 
 import { useCallback, useState } from "react";
 
-function storageKey(studyId: number, group: string): string {
+function storageKey(studyId: number | string, group: string): string {
   return `r2s:collapsed:${studyId}:${group}`;
 }
 
-export function readCollapsed(studyId: number, group: string): Set<string> {
+export function readCollapsed(studyId: number | string, group: string): Set<string> {
   try {
     const raw = sessionStorage.getItem(storageKey(studyId, group));
     const list = raw ? JSON.parse(raw) : [];
@@ -19,7 +19,7 @@ export function readCollapsed(studyId: number, group: string): Set<string> {
   }
 }
 
-function write(studyId: number, group: string, keys: Set<string>): void {
+function write(studyId: number | string, group: string, keys: Set<string>): void {
   try {
     if (keys.size) sessionStorage.setItem(storageKey(studyId, group), JSON.stringify([...keys]));
     else sessionStorage.removeItem(storageKey(studyId, group));
@@ -28,7 +28,7 @@ function write(studyId: number, group: string, keys: Set<string>): void {
   }
 }
 
-export function useCollapsed(studyId: number, group: string) {
+export function useCollapsed(studyId: number | string, group: string) {
   const [state, setState] = useState(() => ({ group, keys: readCollapsed(studyId, group) }));
   // 换了分组方式就读那个分组方式自己的记录
   const keys = state.group === group ? state.keys : readCollapsed(studyId, group);

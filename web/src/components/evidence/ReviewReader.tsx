@@ -85,6 +85,11 @@ export default function ReviewReader({
           {data.is_auth ? " · 认证车主" : ""}
           {data.distance ? ` · 行驶 ${data.distance}` : ""} · 本卡命中 {data.hits.length} 处
         </div>
+        {data.purposes?.length > 0 && (
+          <div className="meta" title="车主在汽车之家勾选的购车用途，场景判定时作辅助线索">
+            车主勾选的购车用途：{data.purposes.join("、")}
+          </div>
+        )}
         <div className="reader-nav">
           <button className="secondary" onClick={() => setCurrent((c) => Math.max(c - 1, 0))} disabled={current <= 0}>
             <ArrowUp size={13} aria-hidden="true" /> 上一处

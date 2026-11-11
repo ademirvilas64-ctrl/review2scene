@@ -17,6 +17,11 @@ export interface VehicleCount {
   owners?: number;
 }
 
+export interface PointCount {
+  point: string;
+  owners: number;
+}
+
 export interface CardFace {
   id: number;
   no: string;
@@ -29,8 +34,14 @@ export interface CardFace {
   point: string | null;
   /** 同主题、同要点、同方向的车主数（全部场景版本） */
   point_owners: number;
-  /** 场景未说明的卡：主场景、子场景、用车阶段都为空 */
+  /** 分组用的用车场景（PLAN §7.3 v4.10）；v4.10 前"场景未说明"的卡算通用 */
+  scene: string;
+  /** 卡面"场景未说明"：v4.10 前场景为空的卡，或通用卡里多数车主没说明场景 */
   no_scene: boolean;
+  /** 第一条场景依据（原文句子或购车用途），卡面悬停显示 */
+  scene_basis: string | null;
+  /** 场景卡（v4.11，主题 × 场景）包含的要点，车主多的在前；通用卡为空 */
+  points: PointCount[] | null;
   title: string;
   type: "产品" | "概念";
   product_subcategory: string;
@@ -39,10 +50,11 @@ export interface CardFace {
   domain: string;
   main_scene: string | null;
   main_scene_label: string;
+  /** v4.10 前的卡才有子场景、用车阶段、用户价值 */
   sub_scene: string | null;
   stage: string | null;
   value_theme: string;
-  user_value: string;
+  user_value: string | null;
   story_preview: string;
   insight: string;
   review_count: number;
@@ -52,6 +64,9 @@ export interface CardFace {
   relation_refs: RelationRef[];
   issue_count: number;
   vehicles: VehicleCount[];
+  /** 所属研究（合并查看时用来写来源行；单个研究的列表里也带） */
+  study_id?: number;
+  study_short?: string;
 }
 
 export interface Dist {
@@ -64,7 +79,7 @@ export interface Coverage {
   direction: Dist[];
   value_theme: Dist[];
   domain: Dist[];
-  stage: Dist[];
+  scene: Dist[];
   section: Dist[];
   warnings: string[];
 }
@@ -73,6 +88,8 @@ export interface StageNotes {
   theme_cell?: {
     experiences: number; themes: number; with_scene: number; no_scene: number;
     theme_fallback?: number; scene_skipped?: number;
+    /** v4.10：归到具体用车场景的、属于补能停车等特殊情形的、按购车用途归的、依据核对不上的体验数 */
+    specific?: number; general?: number; by_purpose?: number; basis_rejected?: number; aspect_skipped?: number;
   };
   points?: {
     themes: number; merged_themes: number; aspects: number; points: number; threshold: number; owners: number;
@@ -82,7 +99,10 @@ export interface StageNotes {
   write_card?: {
     written: number; failed: number; with_issues: number;
     owners?: number; threshold?: number; cap?: number; points?: number; versions?: number; selected?: number;
-    no_scene?: number; warning?: string | null;
+    /** v4.10：通用卡张数；no_scene 是其中多数车主没说明场景的张数（v4.10 前是"场景未说明"的卡数） */
+    general?: number; no_scene?: number; warning?: string | null;
+    /** v4.11：达到门槛的场景卡、写出的场景卡、场景卡门槛 */
+    scene_cards?: number; scene_written?: number; scene_threshold?: number;
     candidates?: number; target?: number; shortfall?: string | null;
   };
   relate?: { counts: Record<string, number>; library: { source: string | null; count: number }; warning?: string };
@@ -96,6 +116,8 @@ export interface CardList {
   themes: Record<string, { category: string; owners: number }>;
   /** 按主题分组时每个主题默认露出几个要点 */
   visible_points: number;
+  /** 按场景分组的顺序：工作、家庭、个人在前，通用最后 */
+  scene_order: string[];
   vehicles: { series_id: number; name: string; cards: number }[];
   coverage: Coverage;
   notes: StageNotes;
@@ -133,6 +155,23 @@ export interface CardVersion {
   owners: number;
 }
 
+/** 场景依据：原文句子（label 是「…」，review 是它所在的口碑）或购车用途 */
+export interface SceneBasis {
+  kind: "text" | "purpose";
+  label: string;
+  review: number | null;
+  owners: number;
+}
+
+/** 卡的场景说明：通用卡另有没说明场景的、特殊情形的车主数和零散场景 */
+export interface SceneNote {
+  no_scene?: number;
+  general?: number;
+  stated?: number;
+  scattered?: { scene: string; owners: number }[];
+  basis?: SceneBasis[];
+}
+
 export interface CardDetail {
   id: number;
   no: string;
@@ -144,9 +183,13 @@ export interface CardDetail {
   point_owners: number;
   /** 同一要点、同一方向的其他场景版本 */
   versions: CardVersion[];
+  scene: string;
   no_scene: boolean;
-  /** 场景未说明的卡：没说明场景的车主数、零散的场景 */
-  scene_note: { no_scene?: number; scattered?: { scene: string; owners: number }[] };
+  scene_note: SceneNote;
+  /** scene 场景卡（主题 × 场景，v4.11）| general 通用卡 | legacy v4.10 前按要点拆场景版本的卡 */
+  kind: "scene" | "general" | "legacy";
+  /** 场景卡包含的要点 */
+  scene_points: PointCount[];
   polarity: Polarity;
   direction: Direction;
   aspect: string | null;
@@ -235,6 +278,8 @@ export interface ReviewDetail {
   distance: string | null;
   buy_price: string | null;
   bought_date: string | null;
+  /** 车主勾选的购车用途（2023 年及以前的口碑才有） */
+  purposes: string[];
   sections: ReviewSection[];
   hits: ReviewHit[];
   also_supports: NeighborCard[];
@@ -256,11 +301,23 @@ export interface ThemeRow {
   cards: number;
 }
 
+/** 按需求类别（价值主题）汇总的卡（PLAN §7.8 v4.10） */
+export interface NeedRow {
+  value_theme: string;
+  cards: number;
+  pos_cards: number;
+  neg_cards: number;
+  owners: number;
+  share: number;
+  themes: { theme: string; cards: number }[];
+}
+
 export interface ThemeOverview {
   study: { id: number; short_id: string; status: string; card_count: number };
   totals: { experiences: number; reviews: number; owners: number; themes: number; threshold: number };
   categories: string[];
   themes: ThemeRow[];
+  needs: NeedRow[];
 }
 
 export interface ThemePointCard {
@@ -271,6 +328,9 @@ export interface ThemePointCard {
   direction: Direction;
   scene: string;
   owners: number;
+  /** 场景卡（v4.11）：一张卡含几个要点，point_owners 是这个要点在卡里的车主数 */
+  scene_card?: boolean;
+  point_owners?: number;
 }
 
 export interface ThemePoint {
@@ -294,4 +354,104 @@ export interface ThemeDetail {
   scenes: { scene: string; domain: string; owners: number }[];
   no_scene_owners: number;
   unlinked_cards: { no: string; short: string; title: string }[];
+}
+
+/** 卡片标记（入库候选，PLAN §7.9 v4.12）。和上面的 Mark（原文高亮位置）是两回事。 */
+export interface CardMark {
+  id: number;
+  card_id: number;
+  study_id: number;
+  name: string;
+  code: string;
+  /** 标记人的显示：称呼，或「未署名（浏览器 A1B2）」 */
+  label: string;
+  marked_at: string;
+  change: "renumbered" | "rewritten" | null;
+  change_from: string | null;
+}
+
+export interface StudyMarks {
+  limit: number;
+  /** 键是研究 id；count 含原卡不在了的标记（它们也占名额） */
+  studies: Record<string, { count: number; gone: number; changed: number }>;
+  marks: CardMark[];
+}
+
+export interface MarkResult {
+  marked: number[];
+  already: number[];
+  rejected: number[];
+  limit: number;
+  full_studies: { id: number; short_id: string }[];
+}
+
+export interface MergedStudy {
+  id: number;
+  short_id: string;
+  status: string;
+  cards: number;
+  vehicles: string[];
+}
+
+/** 多研究合并查看（PLAN §7.10 v4.12）：形状同 CardList，study 换成 studies。 */
+export type MergedCardList = Omit<CardList, "study"> & { studies: MergedStudy[] };
+
+export interface Facet {
+  value: string | number;
+  label: string;
+  count: number;
+}
+
+export type MarkState = "ok" | "changed" | "gone" | "pending";
+
+export interface CandidateItem {
+  /** 标记 id（不是卡片 id） */
+  id: number;
+  card_id: number | null;
+  no: string;
+  study: { id: number; short_id: string };
+  state: MarkState;
+  change: "renumbered" | "rewritten" | null;
+  change_from: string | null;
+  title: string;
+  polarity: Polarity | null;
+  direction: Direction | null;
+  scene: string;
+  theme: string | null;
+  need: string | null;
+  point: string | null;
+  /** 原卡不在了时用研究的车型兜底，没有口碑数 */
+  vehicles: { series_id: number; name: string; reviews: number | null }[];
+  review_count: number | null;
+  owner_count: number | null;
+  relation: Relation | null;
+  marker: { name: string; code: string; label: string };
+  marked_at: string;
+  exported_at: string | null;
+  story_preview: string;
+}
+
+export interface CandidatePage {
+  /** 当前筛选下的张数 */
+  total: number;
+  /** 全部入库候选的张数 */
+  all: number;
+  items: CandidateItem[];
+  next_cursor: number | null;
+  facets: {
+    veh: Facet[];
+    study: Facet[];
+    scene: Facet[];
+    rel: Facet[];
+    time: Facet[];
+    by: Facet[];
+    state: Facet[];
+    new: number;
+  };
+  attention: number;
+  exportable: number;
+  skipped: number;
+  limit: number;
+  sort: string;
+  desc: boolean;
 }

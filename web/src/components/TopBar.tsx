@@ -1,6 +1,9 @@
 import { Link, NavLink } from "react-router";
 
+import { useMarkSummary } from "../api/queries";
+
 export default function TopBar() {
+  const { data: marks } = useMarkSummary();
   return (
     <header className="topbar">
       <div className="topbar-inner">
@@ -12,6 +15,12 @@ export default function TopBar() {
         <nav className="nav">
           <NavLink to="/" end>首页</NavLink>
           <NavLink to="/studies">研究</NavLink>
+          <NavLink to="/candidates">
+            入库候选
+            {marks && marks.total > 0 && (
+              <span className="nav-count" aria-label={`已标记 ${marks.total} 张`}>{marks.total}</span>
+            )}
+          </NavLink>
           <NavLink to="/settings">设置</NavLink>
           <NavLink to="/probe">平台检测</NavLink>
         </nav>

@@ -75,7 +75,8 @@ export default function CardFields({
           <Row label="痛点/期望" value={f.pain} />
           <Row label="需求洞察" value={f.insight} />
           <Row label="价值主题" value={f.valueTheme} />
-          <Row label="用户价值" value={f.userValue} />
+          {/* 用户价值 KANO 自 v4.10 起停用，只在之前的卡上显示 */}
+          {f.userValue && <Row label="用户价值" value={f.userValue} />}
           <Row label="信息来源" value={f.source} />
         </dl>
       </section>
@@ -103,15 +104,15 @@ export default function CardFields({
         <h3>背景信息</h3>
         <dl className="fields">
           <Row label="市场级别" value={f.market} />
-          {card.no_scene && <Row label="场景" value="车主未说明（定位、主场景、子场景、用车阶段留空，入库审核时再补）" />}
+          {!f.mainScene && <Row label="场景" value="车主未说明（定位、主场景、子场景、用车阶段留空，入库审核时再补）" />}
           <Row label="定位" value={f.positioning} />
-          <Row label="主场景" value={f.mainScene} />
-          <Row label="子场景" value={f.subScene} />
+          <Row label="用车场景" value={f.mainScene} />
+          <Row label="子场景" value={f.subScene || (f.mainScene ? "不判定，入库审核时可补" : "")} />
           <Row label="主要角色" value={f.mainRole} />
           <Row label="主角位置" value={f.mainSeat} />
           <Row label="其他角色" value={f.otherRoles} />
           <Row label="其他位置" value={f.otherSeats} />
-          <Row label="用车阶段" value={f.stage} />
+          <Row label="用车阶段" value={f.stage || (f.mainScene ? "不判定，入库审核时可补" : "")} />
         </dl>
       </section>
 

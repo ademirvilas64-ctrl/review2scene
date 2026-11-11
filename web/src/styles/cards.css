@@ -159,6 +159,11 @@ a.button svg {
   line-height: 1.9;
 }
 
+/* 用车场景的名字长（"家庭 - 家人日常接送"），名字列放宽 */
+.cov-block.wide .cov-row {
+  grid-template-columns: 116px 1fr 28px;
+}
+
 .cov-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -719,25 +724,46 @@ a.button svg {
 
 /* 主题总览（PLAN §7.8） */
 .theme-table td,
-.theme-table th {
+.theme-table th,
+.needs-table td,
+.needs-table th {
   word-break: normal;
   vertical-align: middle;
 }
 
 .theme-table .num,
-.point-table .num {
+.point-table .num,
+.needs-table .num {
   text-align: right;
   white-space: nowrap;
 }
 
 .theme-table .pos,
-.point-table .pos {
+.point-table .pos,
+.needs-table .pos {
   color: var(--color-positive);
 }
 
 .theme-table .neg,
-.point-table .neg {
+.point-table .neg,
+.needs-table .neg {
   color: var(--color-negative);
+}
+
+/* 按需求类别汇总（PLAN §7.8 v4.10） */
+.needs {
+  margin: 8px 0 24px;
+}
+
+.needs-title {
+  margin: 0 0 8px;
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+.needs-title .meta {
+  margin-left: 8px;
+  font-weight: 400;
 }
 
 .theme-table .muted,

@@ -13,7 +13,8 @@ import hashlib
 import json
 import logging
 import time
-from typing import Any
+from contextvars import ContextVar
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -44,6 +45,11 @@ class LlmRateLimited(LlmRetryError):
 
 class BreakerOpen(Exception):
     """熔断器打开，拒绝请求。"""
+
+
+# 调用成功时的回调：worker 用它在模型服务恢复后当场清掉研究页上的"暂停"提示，不用等整个任务跑完。
+# 按协程上下文传（任务里 gather 出去的子协程也能拿到），不同任务互不影响。
+on_success: ContextVar[Callable[[], None] | None] = ContextVar("llm_on_success", default=None)
 
 
 # ── 进程内快速路径（M2：持久化由 _db_breaker_* 完成） ──────────────────────
@@ -253,6 +259,9 @@ async def chat(
                     await _limiter.acquire()
                     data = await _single_request(client, base_url, api_key, payload)
                 _breaker_record_ok()
+                callback = on_success.get()
+                if callback:
+                    callback()
                 return data
             except LlmRateLimited as exc:
                 last_err = exc

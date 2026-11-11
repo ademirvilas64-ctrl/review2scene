@@ -113,6 +113,8 @@ def to_utf16(text: str, cp_index: int) -> int:
 # ── 摘要片段：命中句前后各约 30 字 ────────────────────────────────────────────
 
 SNIPPET_CONTEXT = 30
+# 同一句话命中多个节点时的着色优先级（PLAN §7.5）；摘要片段以优先级最高的那个节点所在分段为准
+ROLE_PRIORITY = {"原因": 0, "体验": 1, "影响": 2, "应对": 3, "对照": 4, "触点": 5, "情境": 6}
 
 
 def snippet(body: str, spans: list[tuple[int, int, str]], context: int = SNIPPET_CONTEXT) -> dict:

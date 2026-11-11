@@ -1,11 +1,15 @@
 """导出与入库（PLAN §7.7、§11）。
 
 - CSV / XLSX：场景库 26 个字段按飞书多维表格的列名排列，后面追加 9 列（体验类型、来源车型、指向口碑数、
-  原因、证据链接、与场景库关系、研究编号、要点、场景说明）。"场景未说明"的卡场景四列留空，场景说明列写明（v4.8）。飞书标签底表里有的字段用飞书列名；
+  原因、证据链接、与场景库关系、研究编号、要点、场景说明）。v4.10 起每张卡都有用车场景，子场景、用车阶段、
+  用户价值KANO 留空；场景说明列写场景依据，通用卡写没说明场景的车主数等（app/scenes.py）。
+  v4.10 前"场景未说明"的卡场景四列为空，场景说明写"车主未说明场景"。飞书标签底表里有的字段用飞书列名；
   编号、标题、用户故事、痛点/期望、需求洞察和角色、位置四列用场景库网页上的叫法（标签底表里没有）。
 - 补证据卡不新增，单独导出"追加证据清单"（XLSX 里是第二个工作表）。
 - stories.json：26 个键按场景库顺序，扩展信息放在 _polarity / _breakdown / _provenance / _relation 里。
 - 车主昵称默认不导出（场景库网页是公开的），勾选后才带上。
+- 典型原声（v4.12）：每张卡 2 条支持的 + 1 条反向的车主原话，逐字摘录、不改写，供人工改写时参照。
+  挑选和详情页原文区的排序一致；三处导出（单个研究、合并查看、入库候选）的列相同，入库候选另有 3 列标记信息。
 """
 
 from __future__ import annotations
@@ -13,12 +17,15 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import date
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 
+from app.scenes import scene_note_text
+from app.stages.quotes import ROLE_PRIORITY, snippet
 from app.taxonomy import FIELD_NAMES
 
 # (列名, 场景库字段)；类别列写飞书的取值（产品（已孵化标品）/ 概念 - …），stories.json 里仍是 产品 / 概念
@@ -32,13 +39,21 @@ FEISHU_COLUMNS: list[tuple[str, str]] = [
     ("行号", "row"), ("故事板", "storyboard"), ("旧标签", "oldTag"),
 ]
 EXTRA_COLUMNS = ["体验类型", "来源车型", "指向口碑数", "原因", "证据链接", "与场景库关系", "研究编号", "要点", "场景说明"]
-NO_SCENE_TEXT = "车主未说明场景"
 APPEND_COLUMNS = [
     "场景库编号", "场景库卡片标题", "本平台卡片编号", "本平台卡片标题", "体验类型",
     "证据条数（指向口碑数）", "车主数", "来源车型", "原因", "证据链接", "研究编号",
 ]
+VOICE_COLUMNS = ["典型原声 1", "典型原声 2", "反向声音"]
+MARK_COLUMNS = ["标记时间", "标记人", "上次导出时间"]  # 只有入库候选的导出带
 NICKNAME_COLUMN = "车主昵称"
 MAX_LINKS = 20
+VOICE_CONTEXT = 80  # 典型原声：命中句前后各取多少字
+BEIJING = timezone(timedelta(hours=8))
+# 允许为空的列（方案 v4.12 第四节）；其余列缺了内容会在「导出说明」里列出来
+OPTIONAL_COLUMNS = {
+    "子场景（可拓展）", "用车阶段", "用户价值KANO", "其他角色", "其他位置", "产品类型", "算力平台", "行号", "故事板",
+    "旧标签", "反向声音", "原因", "上次导出时间", NICKNAME_COLUMN,
+}
 
 assert sorted(f for _, f in FEISHU_COLUMNS) == sorted(FIELD_NAMES), "导出列必须正好覆盖场景库 26 个字段"
 
@@ -80,17 +95,54 @@ def relation_text(card: dict[str, Any]) -> str:
     return "新卡"
 
 
-def card_row(card: dict[str, Any], include_nickname: bool) -> list[Any]:
+def point_text(card: dict[str, Any]) -> str:
+    """要点：通用卡是一个要点；场景卡（v4.11）写包含的要点，用顿号隔开。"""
+    points = (card.get("scene_note") or {}).get("points") or []
+    return card.get("point") or "、".join(p["point"] for p in points)
+
+
+def voice_text(voice: dict[str, Any], include_nickname: bool) -> str:
+    """一条典型原声：原话片段（前后有省略的加省略号）、落款（车型 款型，年月）、原文链接。"""
+    quote = ("…" if voice["lead"] else "") + voice["text"] + ("…" if voice["tail"] else "")
+    by = " ".join(x for x in (voice["vehicle"], voice["spec"]) if x)
+    if voice["date"]:
+        by += f"，{voice['date']}"
+    if include_nickname and voice["nickname"]:
+        by += f"，{voice['nickname']}"
+    return "\n".join(x for x in (quote, f"—— {by}", voice["url"]) if x)
+
+
+def voice_cells(card: dict[str, Any], include_nickname: bool) -> list[str]:
+    voices = card.get("voices") or {}
+    support = [voice_text(v, include_nickname) for v in voices.get("support") or []]
+    counter = [voice_text(v, include_nickname) for v in voices.get("counter") or []]
+    return [*(support + ["", ""])[:2], (counter + [""])[0]]
+
+
+def time_text(value: datetime | None) -> str:
+    return value.astimezone(BEIJING).strftime("%Y-%m-%d %H:%M") if value else ""
+
+
+def card_row(card: dict[str, Any], include_nickname: bool, marks: bool = False) -> list[Any]:
     fields = card["fields"]
     row = [card["category"] if field == "type" else fields.get(field, "") for _, field in FEISHU_COLUMNS]
     row += [
         card["polarity"], vehicles_text(card), card["review_count"], reasons_text(card),
         links_text(card), relation_text(card), card["study_no"],
-        card.get("point") or "", NO_SCENE_TEXT if not fields.get("mainScene") else "",
+        point_text(card), scene_note_text(fields.get("mainScene"), card.get("scene_note")),
     ]
+    row += voice_cells(card, include_nickname)
+    if marks:
+        mark = card.get("mark") or {}
+        row += [time_text(mark.get("marked_at")), mark.get("marker", ""), time_text(mark.get("exported_at"))]
     if include_nickname:
         row.append("、".join(card["nicknames"]))
     return row
+
+
+def missing_required(headers: list[str], row: list[Any]) -> list[str]:
+    """这一行缺了哪些必填列（允许为空的列见 OPTIONAL_COLUMNS）。"""
+    return [h for h, v in zip(headers, row) if h not in OPTIONAL_COLUMNS and (v is None or v == "")]
 
 
 def append_rows(card: dict[str, Any], include_nickname: bool) -> list[list[Any]]:
@@ -107,8 +159,11 @@ def append_rows(card: dict[str, Any], include_nickname: bool) -> list[list[Any]]
     return rows
 
 
-def main_headers(include_nickname: bool) -> list[str]:
-    return [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + ([NICKNAME_COLUMN] if include_nickname else [])
+def main_headers(include_nickname: bool, marks: bool = False) -> list[str]:
+    return (
+        [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + VOICE_COLUMNS
+        + (MARK_COLUMNS if marks else []) + ([NICKNAME_COLUMN] if include_nickname else [])
+    )
 
 
 def append_headers(include_nickname: bool) -> list[str]:
@@ -141,7 +196,8 @@ def to_csv(headers: list[str], rows: list[list[Any]]) -> bytes:
 def to_xlsx(sheets: list[tuple[str, list[str], list[list[Any]]]]) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
-    wide = {"用户故事": 60, "痛点/期望": 30, "需求洞察": 30, "功能逻辑": 30, "原因": 40, "证据链接": 48}
+    wide = {"用户故事": 60, "痛点/期望": 30, "需求洞察": 30, "功能逻辑": 30, "原因": 40, "证据链接": 48,
+            "内容": 90, **{h: 56 for h in VOICE_COLUMNS}}
     for title, headers, rows in sheets:
         ws = wb.create_sheet(title)
         ws.append(headers)
@@ -178,9 +234,14 @@ def stories_json(cards: list[dict[str, Any]], include_nickname: bool) -> bytes:
             "ownerCount": c["owner_count"],
             "counterCount": c["counter_count"],
             "links": c["links"],
-            "point": c.get("point") or "",
-            "sceneNote": NO_SCENE_TEXT if not c["fields"].get("mainScene") else "",
+            "point": point_text(c),
+            "sceneNote": scene_note_text(c["fields"].get("mainScene"), c.get("scene_note")),
         }
+        voices = c.get("voices") or {}
+        provenance["voices"] = [
+            {"kind": kind, "text": voice_text(v, include_nickname)}
+            for kind in ("support", "counter") for v in voices.get(kind) or []
+        ]
         if include_nickname:
             provenance["nicknames"] = c["nicknames"]
         item["_provenance"] = provenance
@@ -191,9 +252,15 @@ def stories_json(cards: list[dict[str, Any]], include_nickname: bool) -> bytes:
 
 # ── 从数据库取导出用的卡片 ─────────────────────────────────────────────────────
 
-async def load_cards(conn, study_id: int, card_ids: list[int] | None) -> list[dict[str, Any]]:
-    params: list[Any] = [study_id]
-    where = "c.study_id = %s"
+async def load_cards(conn, study_id: int | list[int] | None, card_ids: list[int] | None) -> list[dict[str, Any]]:
+    """study_id：一个研究、几个研究（合并查看），或不限（入库候选，此时必须给 card_ids）。按研究、卡号排。"""
+    params: list[Any] = []
+    where = "true"
+    if study_id is not None:
+        where = "c.study_id = ANY(%s)"
+        params.append(study_id if isinstance(study_id, list) else [study_id])
+    elif not card_ids:
+        return []
     if card_ids:
         where += " AND c.id = ANY(%s)"
         params.append(card_ids)
@@ -203,9 +270,10 @@ async def load_cards(conn, study_id: int, card_ids: list[int] | None) -> list[di
                c.market, c.positioning, c.main_scene, c.sub_scene, c.main_role, c.main_seat,
                c.other_roles, c.other_seats, c.stage, c.story, c.pain, c.source, c.insight,
                c.value_theme, c.user_value, c.card_type, c.product_subcategory, c.product_family,
-               c.feature_logic, c.title, c.review_count, c.owner_count, c.counter_count, st.short_id, c.point
+               c.feature_logic, c.title, c.review_count, c.owner_count, c.counter_count, st.short_id, c.point,
+               c.scene_note
         FROM cards c JOIN studies st ON st.id = c.study_id
-        WHERE {where} ORDER BY c.short_no
+        WHERE {where} ORDER BY c.study_id, c.short_no
         """,
         params,
     )
@@ -221,8 +289,8 @@ async def load_cards(conn, study_id: int, card_ids: list[int] | None) -> list[di
         cards[r[0]] = {
             "id": r[0], "no": r[1], "polarity": r[2], "relation": r[3], "relation_refs": r[4] or [],
             "category": r[5] or "", "fields": fields, "review_count": r[26], "owner_count": r[27],
-            "counter_count": r[28], "study_no": r[29], "point": r[30],
-            "vehicles": [], "nodes": [], "links": [], "nicknames": [],
+            "counter_count": r[28], "study_no": r[29], "point": r[30], "scene_note": r[31] or {},
+            "vehicles": [], "nodes": [], "links": [], "nicknames": [], "voices": {},
         }
     if not cards:
         return []
@@ -257,4 +325,75 @@ async def load_cards(conn, study_id: int, card_ids: list[int] | None) -> list[di
         rows.sort(key=lambda x: x[0] or date.min, reverse=True)  # 新的在前，没日期的最后
         cards[card_id]["links"] = [review_url(p, s) for _, p, s, _ in rows]
         cards[card_id]["nicknames"] = sorted({u for *_, u in rows if u})
+    for card_id, voices in (await load_voices(conn, ids)).items():
+        cards[card_id]["voices"] = voices
     return list(cards.values())
+
+
+def pick_voices(reviews: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    """从一张卡的口碑里挑典型原声。reviews：[{id, keys, date, owner, vehicle}]。
+
+    排序同详情页原文区：一条口碑里命中这张卡的环节多的在前，其次日期新的。支持的取 2 条，第二条必须是
+    另一位车主，卡有多款车时优先另一款车；反向的取 1 条。"""
+    ranked = sorted(reviews, key=lambda r: (-len(r["keys"]), -(r["date"] or date.min).toordinal(), r["id"]))
+    if not ranked or kind == "counter":
+        return ranked[:1]
+    first = ranked[0]
+    others = [r for r in ranked[1:] if r["owner"] != first["owner"]]
+    second = next((r for r in others if r["vehicle"] != first["vehicle"]), others[0] if others else None)
+    return [first] + ([second] if second else [])
+
+
+async def load_voices(conn, card_ids: list[int]) -> dict[int, dict[str, list[dict[str, Any]]]]:
+    """每张卡的典型原声：{card_id: {"support": [最多 2 条], "counter": [最多 1 条]}}。
+
+    片段是分段正文的逐字子串：取这条口碑里优先级最高的命中环节所在的分段，以该分段第一处命中为中心截取。"""
+    cur = await conn.execute(
+        """
+        SELECT ce.card_id, ce.kind, ce.review_id, ce.node_key, en.role, en.section_seq, en.start_pos, en.end_pos,
+               s.name, r.spec_name, r.post_time, r.username, r.platform, r.show_id,
+               coalesce(r.author_id, r.username, 'review:' || r.id)
+        FROM card_evidence ce
+        JOIN experience_nodes en ON en.id = ce.experience_node_id
+        JOIN reviews r ON r.id = ce.review_id
+        JOIN series s ON s.id = r.series_id
+        WHERE ce.card_id = ANY(%s)
+        """,
+        (card_ids,),
+    )
+    groups: dict[tuple[int, str], dict[int, dict[str, Any]]] = defaultdict(dict)
+    for (card_id, kind, review_id, key, role, seq, start, end,
+         vehicle, spec, posted, username, platform, show_id, owner) in await cur.fetchall():
+        review = groups[(card_id, kind)].setdefault(review_id, {
+            "id": review_id, "keys": set(), "hits": [], "date": posted, "owner": owner, "vehicle": vehicle,
+            "spec": spec or "", "nickname": username or "", "url": review_url(platform, show_id),
+        })
+        review["keys"].add(key)
+        review["hits"].append({"key": key, "role": role, "seq": seq, "start": start, "end": end})
+
+    picked: list[tuple[int, str, dict[str, Any], dict[str, Any]]] = []
+    for (card_id, kind), reviews in groups.items():
+        for review in pick_voices(list(reviews.values()), kind):
+            focus = min(review["hits"], key=lambda h: (ROLE_PRIORITY.get(h["role"], 9), h["seq"], h["start"]))
+            picked.append((card_id, kind, review, focus))
+    if not picked:
+        return {}
+    cur = await conn.execute(
+        "SELECT review_id, seq, body FROM review_sections WHERE review_id = ANY(%s)",
+        (sorted({review["id"] for _, _, review, _ in picked}),),
+    )
+    bodies = {(r[0], r[1]): r[2] for r in await cur.fetchall()}
+    out: dict[int, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: {"support": [], "counter": []})
+    for card_id, kind, review, focus in picked:
+        body = bodies.get((review["id"], focus["seq"]), "")
+        spans = [(h["start"], h["end"], h["key"]) for h in review["hits"] if h["seq"] == focus["seq"]]
+        snip = snippet(body, spans, VOICE_CONTEXT)
+        if not snip["text"]:
+            continue
+        out[card_id][kind].append({
+            "review_id": review["id"], "seq": focus["seq"], "text": snip["text"], "lead": snip["lead"],
+            "tail": snip["tail"], "vehicle": review["vehicle"], "spec": review["spec"],
+            "date": review["date"].strftime("%Y-%m") if review["date"] else "",
+            "nickname": review["nickname"], "url": review["url"],
+        })
+    return dict(out)

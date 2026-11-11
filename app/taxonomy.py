@@ -6,6 +6,9 @@
 3. 场景库 stories.json 里实际出现过的"主场景 + 子场景"组合，同步时补进父子关系
    （例如"小月龄宝宝出门"在场景库里也用在"家庭 - 家人日常接送"下）。
 
+v4.10 起平台只判到用车场景（主场景）一级，子场景、用车阶段不再判定；它们的词表和父子关系只用来校验老数据。
+价值主题在场景库的 10 个值之外另加"其他"；用户价值 KANO 停用。
+
 场景库同步：先取 raw.githubusercontent.com 上的 stories.json；取不到时（办公网有时连不上）
 从场景库网页（GitHub Pages）里读内嵌的 STORIES 数组。结果存进 library_snapshots，取不到时用最近一次快照。
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -42,6 +46,10 @@ GENERAL_POSITIONING = "个人,家庭,工作"  # 场景库里"通用"卡的定位
 INCUBATING_FAMILY = "00.  待孵化"
 PRODUCT_CATEGORY = "产品（已孵化标品）"
 DIRECTIONS = {"好评": "正向", "值得分享": "正向", "不满": "负向", "不及预期": "负向"}
+# 价值主题（需求类别）都不合适时填"其他"（PLAN §6.7 v4.10）。场景库词表里没有这一项，入库前要处理（§15 第 14 条）
+OTHER_VALUE_THEME = "其他"
+# 按场景分组时的顺序：工作、家庭、个人在前，通用最后（PLAN §7.3 v4.10）；同一定位里按词表顺序
+DOMAIN_ORDER = ("工作", "家庭", "个人", "通用")
 
 SUB_GROUPS: dict[str, list[str]] = {
     "家庭 - 中长途出游": ["大家庭满员出行", "长途自驾回老家", "坐不住的熊孩子"],
@@ -91,6 +99,12 @@ def split_multi(value: Any) -> list[str]:
     return [p.strip() for p in str(value or "").split(",") if p.strip()]
 
 
+def scene_order(main_scenes: list[str]) -> list[str]:
+    """用车场景的展示顺序：工作 → 家庭 → 个人 → 通用 / 特殊场景，同一定位里保持词表顺序。"""
+    return sorted(main_scenes, key=lambda m: (DOMAIN_ORDER.index(domain_of(m)) if domain_of(m) in DOMAIN_ORDER
+                                              else len(DOMAIN_ORDER), main_scenes.index(m)))
+
+
 @dataclass
 class Vocab:
     markets: list[str]
@@ -127,6 +141,16 @@ class Vocab:
         if self.scene_ok(main_scene, sub_scene, stage):
             return main_scene, sub_scene, stage
         return None
+
+    def main_scene(self, value: Any) -> str | None:
+        """模型写的用车场景 → 词表里的原始字符串（只忽略空白差异，"通用/特殊场景"也认）；不在词表里返回 None。"""
+        key = re.sub(r"\s+", "", str(value or ""))
+        return next((m for m in self.main_scenes if re.sub(r"\s+", "", m) == key), None) if key else None
+
+    @property
+    def value_theme_options(self) -> list[str]:
+        """写卡时价值主题的可选值：场景库的 10 个加"其他"。"""
+        return [*self.value_themes, OTHER_VALUE_THEME]
 
 
 def build_vocab(library: list[dict[str, Any]] | None = None) -> Vocab:
@@ -175,22 +199,29 @@ def card_problems(card: dict[str, Any], vocab: Vocab) -> list[str]:
             if part not in allowed:
                 problems.append(f"{label}「{part}」不在场景库词表里")
 
-    scene = (card.get("mainScene"), card.get("subScene"), card.get("stage"))
-    if not any(scene):
-        # 场景未说明的卡（PLAN §6.4 v4.8）：场景四项都留空
-        if card.get("positioning"):
-            problems.append("场景未说明的卡，定位应留空")
-    elif not vocab.scene_ok(*scene):
-        problems.append(f"场景单元不合法：{card.get('mainScene')} › {card.get('subScene')} › {card.get('stage')}")
-    elif card.get("positioning") != positioning_of(card["mainScene"]):
-        problems.append("定位与主场景前缀不一致")
+    # 用车场景（PLAN §6.4 v4.10）：每张卡都有，定位取它的前缀；子场景、用车阶段不判定，有值时（老数据）照旧校验父子关系
+    main = card.get("mainScene")
+    if not main:
+        problems.append("用车场景为空")
+    elif main not in vocab.main_scenes:
+        problems.append(f"用车场景「{main}」不在场景库词表里")
+    elif card.get("positioning") != positioning_of(main):
+        problems.append("定位与用车场景前缀不一致")
+    elif (card.get("subScene") or card.get("stage")) and not vocab.scene_ok(main, card.get("subScene"), card.get("stage")):
+        problems.append(f"场景单元不合法：{main} › {card.get('subScene')} › {card.get('stage')}")
     one_of("market", "市场级别", vocab.markets, multi=True)
     one_of("mainRole", "主要角色", vocab.main_roles)
     one_of("mainSeat", "主角位置", vocab.seats)
     one_of("otherRoles", "其他角色", vocab.other_roles, multi=True)
     one_of("otherSeats", "其他位置", vocab.seats, multi=True)
-    one_of("valueTheme", "价值主题", vocab.value_themes)
-    one_of("userValue", "用户价值", vocab.user_values)
+    # 价值主题 = 需求类别：必须有、只能一个，10 个值加"其他"（v4.10）。用户价值 KANO 停用，不再校验
+    themes = split_multi(re.sub(r"[，、/]", ",", str(card.get("valueTheme") or "")))
+    if not themes:
+        problems.append("价值主题为空")
+    elif len(themes) > 1:
+        problems.append(f"价值主题只能填一个，现在是「{'、'.join(themes)}」")
+    elif themes[0] not in vocab.value_theme_options:
+        problems.append(f"价值主题「{themes[0]}」不在场景库词表里")
     if card.get("type") == "产品":
         product = vocab.products.get(card.get("productSubcategory") or "")
         if not product:

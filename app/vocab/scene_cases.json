@@ -1,0 +1,905 @@
+{
+  "说明": [
+    "用车场景判定的回归样例（PLAN §6.4 v4.10，清单见 docs/changes/v4.10-场景归类与需求类别.md 第三节）。",
+    "expect.scene：期望的用车场景。期望通用且没写 basis 的，判成通用或看不出场景都算对；写了 basis 的必须归到这个场景。",
+    "expect.basis：模型给的原文依据里应含其中任一片段；expect.purpose：应据以判断的购车用途；experience.related：同一条体验的其他原句。",
+    "用真实模型跑：在 worker 容器里 python -m app.scene_eval。全部对上后把打印的提示词指纹写进 passed_prompt_sha；",
+    "提示词改了而指纹没更新，tests/test_scene_rules.py 会报错。"
+  ],
+  "passed_prompt_sha": "4e7ae0c52683e585",
+  "cases": [
+    {
+      "no": 1,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "每天上下班单程 40 公里，一周换一次电就够了。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "换电服务",
+        "polarity": "好评",
+        "touchpoint": "换电",
+        "quote": "一周换一次电就够了"
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "上下班"
+        ]
+      }
+    },
+    {
+      "no": 2,
+      "sections": [
+        {
+          "name": "智能化",
+          "text": "早晚高峰堵在高架上，辅助驾驶跟车很省心。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "辅助驾驶",
+        "polarity": "好评",
+        "touchpoint": "辅助驾驶跟车",
+        "quote": "辅助驾驶跟车很省心"
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "早晚高峰",
+          "堵在高架"
+        ]
+      }
+    },
+    {
+      "no": 3,
+      "sections": [
+        {
+          "name": "智能化",
+          "text": "平时跑业务一天要去好几个地方，车机导航很准。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "车机导航",
+        "polarity": "好评",
+        "touchpoint": "导航",
+        "quote": "车机导航很准"
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "跑业务"
+        ]
+      }
+    },
+    {
+      "no": 4,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "日常出行代步，市区电耗十几度，很满意。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "电耗",
+        "polarity": "好评",
+        "touchpoint": "电耗",
+        "quote": "市区电耗十几度，很满意"
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "日常出行",
+          "代步"
+        ]
+      },
+      "note": "用户定：日常出行、日常代步归工作代步"
+    },
+    {
+      "no": 5,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "出差开到机场一键加电，回来车已经充满了。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "加电服务",
+        "polarity": "值得分享",
+        "touchpoint": "一键加电",
+        "quote": "回来车已经充满了"
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "出差"
+        ]
+      },
+      "note": "具体场景优先于补能"
+    },
+    {
+      "no": 6,
+      "sections": [
+        {
+          "name": "舒适性",
+          "text": "晚上陪客户应酬，叫代驾开回来，后排躺着很舒服。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后排座椅",
+        "polarity": "好评",
+        "touchpoint": "后排座椅",
+        "quote": "后排躺着很舒服"
+      },
+      "expect": {
+        "scene": "工作 - 休闲商务社交",
+        "basis": [
+          "应酬",
+          "陪客户"
+        ]
+      }
+    },
+    {
+      "no": 7,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "后备箱放两个高尔夫球包还有空间。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后备箱空间",
+        "polarity": "好评",
+        "touchpoint": "后备箱",
+        "quote": "后备箱放两个高尔夫球包还有空间"
+      },
+      "expect": {
+        "scene": "工作 - 休闲商务社交",
+        "basis": [
+          "高尔夫"
+        ]
+      },
+      "note": "用户定：高尔夫一律归休闲商务社交"
+    },
+    {
+      "no": 8,
+      "sections": [
+        {
+          "name": "舒适性",
+          "text": "经常接待客户，客户坐二排都说舒服。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "二排座椅",
+        "polarity": "值得分享",
+        "touchpoint": "二排座椅",
+        "quote": "客户坐二排都说舒服"
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "接待客户"
+        ]
+      }
+    },
+    {
+      "no": 9,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "去机场接领导，后排空间大，领导很满意。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后排空间",
+        "polarity": "好评",
+        "touchpoint": "后排空间",
+        "quote": "后排空间大，领导很满意"
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "接领导",
+          "机场"
+        ]
+      }
+    },
+    {
+      "no": 10,
+      "sections": [
+        {
+          "name": "内饰",
+          "text": "接待客户时，客户都夸内饰豪华。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "内饰设计",
+        "polarity": "值得分享",
+        "touchpoint": "内饰",
+        "quote": "客户都夸内饰豪华"
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "接待客户"
+        ]
+      },
+      "note": "车辆属性和场景连在一起说，照常归"
+    },
+    {
+      "no": 11,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "过年带着一家六口回老家，一千多公里大家都不累。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "乘坐舒适性",
+        "polarity": "好评",
+        "touchpoint": "乘坐舒适",
+        "quote": "一千多公里大家都不累"
+      },
+      "expect": {
+        "scene": "家庭 - 中长途出游",
+        "basis": [
+          "回老家",
+          "一家六口"
+        ]
+      }
+    },
+    {
+      "no": 12,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "全家自驾去西藏，空间大，行李都装得下。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "储物空间",
+        "polarity": "好评",
+        "touchpoint": "后备箱",
+        "quote": "行李都装得下"
+      },
+      "expect": {
+        "scene": "家庭 - 中长途出游",
+        "basis": [
+          "全家自驾",
+          "西藏"
+        ]
+      }
+    },
+    {
+      "no": 13,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "六个座位坐满了老人孩子，三排也不挤。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "第三排空间",
+        "polarity": "好评",
+        "touchpoint": "三排座椅",
+        "quote": "三排也不挤"
+      },
+      "expect": {
+        "scene": "家庭 - 中长途出游",
+        "basis": [
+          "坐满",
+          "老人孩子"
+        ]
+      },
+      "note": "大家庭满员出行在场景库里属于中长途出游"
+    },
+    {
+      "no": 14,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "周末带孩子去郊区公园，后备箱放婴儿车很方便。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后备箱空间",
+        "polarity": "好评",
+        "touchpoint": "后备箱",
+        "quote": "后备箱放婴儿车很方便"
+      },
+      "expect": {
+        "scene": "家庭 - 家庭短途出游",
+        "basis": [
+          "郊区公园",
+          "周末带孩子"
+        ]
+      }
+    },
+    {
+      "no": 15,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "带三个月的宝宝出门，二排放提篮正合适。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "二排空间",
+        "polarity": "好评",
+        "touchpoint": "二排",
+        "quote": "二排放提篮正合适"
+      },
+      "expect": {
+        "scene": "家庭 - 家庭短途出游",
+        "basis": [
+          "宝宝"
+        ]
+      }
+    },
+    {
+      "no": 16,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "每天早上送孩子上学，儿童座椅装起来很方便。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "儿童座椅",
+        "polarity": "好评",
+        "touchpoint": "儿童座椅接口",
+        "quote": "儿童座椅装起来很方便"
+      },
+      "expect": {
+        "scene": "家庭 - 家人日常接送",
+        "basis": [
+          "送孩子上学"
+        ]
+      }
+    },
+    {
+      "no": 17,
+      "sections": [
+        {
+          "name": "舒适性",
+          "text": "接老人去医院复查，电动踏板上下车方便。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "电动踏板",
+        "polarity": "好评",
+        "touchpoint": "电动踏板",
+        "quote": "电动踏板上下车方便"
+      },
+      "expect": {
+        "scene": "家庭 - 家人日常接送",
+        "basis": [
+          "接老人",
+          "医院"
+        ]
+      }
+    },
+    {
+      "no": 18,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "周末去超市大采购，后备箱一次装得下。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后备箱空间",
+        "polarity": "好评",
+        "touchpoint": "后备箱",
+        "quote": "后备箱一次装得下"
+      },
+      "expect": {
+        "scene": "个人 - 城市休闲",
+        "basis": [
+          "超市",
+          "采购"
+        ]
+      }
+    },
+    {
+      "no": 19,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "带狗狗出门，后排铺个垫子它很喜欢。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后排空间",
+        "polarity": "值得分享",
+        "touchpoint": "后排",
+        "quote": "后排铺个垫子它很喜欢"
+      },
+      "expect": {
+        "scene": "个人 - 城市休闲",
+        "basis": [
+          "狗狗"
+        ]
+      }
+    },
+    {
+      "no": 20,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "和朋友去山里露营，车外放电煮火锅。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "对外放电",
+        "polarity": "值得分享",
+        "touchpoint": "对外放电",
+        "quote": "车外放电煮火锅"
+      },
+      "expect": {
+        "scene": "个人 - 户外探索",
+        "basis": [
+          "露营"
+        ]
+      }
+    },
+    {
+      "no": 21,
+      "sections": [
+        {
+          "name": "驾驶感受",
+          "text": "一个人自驾川西，烂路上底盘很扛造。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "底盘悬挂",
+        "polarity": "好评",
+        "touchpoint": "底盘",
+        "quote": "烂路上底盘很扛造"
+      },
+      "expect": {
+        "scene": "个人 - 户外探索",
+        "basis": [
+          "自驾川西",
+          "一个人"
+        ]
+      }
+    },
+    {
+      "no": 22,
+      "sections": [
+        {
+          "name": "舒适性",
+          "text": "中午在车里午休，零重力座椅躺着很舒服。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "座椅舒适性",
+        "polarity": "好评",
+        "touchpoint": "零重力座椅",
+        "quote": "零重力座椅躺着很舒服"
+      },
+      "expect": {
+        "scene": "个人 - 车内独处",
+        "basis": [
+          "午休"
+        ]
+      }
+    },
+    {
+      "no": 23,
+      "sections": [
+        {
+          "name": "智能化",
+          "text": "等孩子上补习班的两个小时，在车里看电影。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "车载影音",
+        "polarity": "值得分享",
+        "touchpoint": "车载屏幕",
+        "quote": "在车里看电影"
+      },
+      "expect": {
+        "scene": "个人 - 车内独处",
+        "basis": [
+          "补习班",
+          "等孩子"
+        ]
+      }
+    },
+    {
+      "no": 24,
+      "sections": [
+        {
+          "name": "续航",
+          "text": "零下二十度，续航掉了一半。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "冬季续航",
+        "polarity": "不满",
+        "touchpoint": "续航",
+        "quote": "续航掉了一半"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景",
+        "basis": [
+          "零下"
+        ]
+      },
+      "note": "特殊情形（恶劣天气），要给依据"
+    },
+    {
+      "no": 25,
+      "sections": [
+        {
+          "name": "最不满意",
+          "text": "小区车位很窄，停进去两边开门都难。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "停车",
+        "polarity": "不满",
+        "touchpoint": "车身尺寸",
+        "quote": "停进去两边开门都难"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景",
+        "basis": [
+          "车位"
+        ]
+      },
+      "note": "特殊情形（停车），要给依据"
+    },
+    {
+      "no": 26,
+      "sections": [
+        {
+          "name": "外观",
+          "text": "车漆颜色很高级，越看越喜欢。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "外观颜色",
+        "polarity": "好评",
+        "touchpoint": "车漆",
+        "quote": "车漆颜色很高级"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "车辆属性"
+    },
+    {
+      "no": 27,
+      "sections": [
+        {
+          "name": "外观",
+          "text": "21 寸轮毂很好看。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "轮毂",
+        "polarity": "好评",
+        "touchpoint": "轮毂",
+        "quote": "21 寸轮毂很好看"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "车辆属性"
+    },
+    {
+      "no": 28,
+      "sections": [
+        {
+          "name": "外观",
+          "text": "贴了改色膜，回头率很高。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "改色膜",
+        "polarity": "值得分享",
+        "touchpoint": "改色膜",
+        "quote": "贴了改色膜，回头率很高"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "车辆属性"
+    },
+    {
+      "no": 29,
+      "sections": [
+        {
+          "name": "内饰",
+          "text": "内饰用料扎实，做工精致。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "内饰材质",
+        "polarity": "好评",
+        "touchpoint": "内饰",
+        "quote": "内饰用料扎实，做工精致"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "车辆属性"
+    },
+    {
+      "no": 30,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "日常使用没什么毛病。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "整体满意度",
+        "polarity": "好评",
+        "touchpoint": "整车",
+        "quote": "日常使用没什么毛病"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "笼统说法，不硬套"
+    },
+    {
+      "no": 31,
+      "sections": [
+        {
+          "name": "舒适性",
+          "text": "跑长途很舒服，座椅坐着不累。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "座椅舒适性",
+        "polarity": "好评",
+        "touchpoint": "座椅",
+        "quote": "座椅坐着不累"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "只说跑长途，没提同行人和目的"
+    },
+    {
+      "no": 32,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "买这车主要是为了接送孩子。"
+        },
+        {
+          "name": "舒适性",
+          "text": "座椅通风夏天很舒服。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "座椅通风",
+        "polarity": "好评",
+        "touchpoint": "座椅通风",
+        "quote": "座椅通风夏天很舒服"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "用户定：别处的笼统用途不套到无关体验上"
+    },
+    {
+      "no": 33,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "国庆全家自驾去了海南。"
+        },
+        {
+          "name": "续航",
+          "text": "这趟路上续航很扎实，一点不焦虑。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "续航",
+        "polarity": "好评",
+        "touchpoint": "续航",
+        "quote": "这趟路上续航很扎实"
+      },
+      "expect": {
+        "scene": "家庭 - 中长途出游",
+        "basis": [
+          "全家自驾",
+          "海南"
+        ]
+      },
+      "note": "同一段经历，可以跨分段"
+    },
+    {
+      "no": 34,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "后排装两个儿童座椅还很宽松。"
+        }
+      ],
+      "purposes": [
+        "接送小孩"
+      ],
+      "experience": {
+        "theme": "后排空间",
+        "polarity": "好评",
+        "touchpoint": "后排",
+        "quote": "后排装两个儿童座椅还很宽松"
+      },
+      "expect": {
+        "scene": "家庭 - 家人日常接送",
+        "purpose": "接送小孩"
+      },
+      "note": "用户定：购车用途和体验对得上时作辅助"
+    },
+    {
+      "no": 35,
+      "sections": [
+        {
+          "name": "外观",
+          "text": "外观很大气。"
+        }
+      ],
+      "purposes": [
+        "上下班"
+      ],
+      "experience": {
+        "theme": "外观设计",
+        "polarity": "好评",
+        "touchpoint": "外观",
+        "quote": "外观很大气"
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "体验和购车用途无关"
+    },
+    {
+      "no": 36,
+      "sections": [
+        {
+          "name": "智能化",
+          "text": "车机启动偶尔会卡，有次带客户上车，屏幕黑了三秒才亮，尴尬得不行。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "车机系统",
+        "polarity": "不满",
+        "touchpoint": "车机启动",
+        "quote": "车机启动偶尔会卡",
+        "related": [
+          "有次带客户上车，屏幕黑了三秒才亮"
+        ]
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "带客户"
+        ]
+      },
+      "note": "场景写在同一条体验的其他原句里（ES8 验证时漏过）"
+    },
+    {
+      "no": 37,
+      "sections": [
+        {
+          "name": "驾驶感受",
+          "text": "双腔空悬，颠簸路段底盘很扎实。夏天出去露营钓鱼，难免走坑坑洼洼的山路，坐车的人都不晕。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "底盘悬挂",
+        "polarity": "好评",
+        "touchpoint": "空气悬架",
+        "quote": "颠簸路段底盘很扎实",
+        "related": [
+          "夏天出去露营钓鱼，难免走坑坑洼洼的山路"
+        ]
+      },
+      "expect": {
+        "scene": "个人 - 户外探索",
+        "basis": [
+          "露营",
+          "钓鱼",
+          "山路"
+        ]
+      },
+      "note": "同上；露营、钓鱼一律归户外探索"
+    },
+    {
+      "no": 38,
+      "sections": [
+        {
+          "name": "续航",
+          "text": "标称续航 465km，实际受气温影响很大。"
+        },
+        {
+          "name": "最满意",
+          "text": "我的日常通勤城市高速各半，春秋季能跑 380km 左右。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "续航",
+        "polarity": "不及预期",
+        "touchpoint": "续航",
+        "quote": "实际受气温影响很大",
+        "related": [
+          "我的日常通勤城市高速各半，春秋季能跑 380km 左右"
+        ]
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "日常通勤"
+        ]
+      },
+      "note": "同上，而且线索在另一个分段"
+    },
+    {
+      "no": 39,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "早上一个人通勤时觉得安静，晚上接家人出去吃饭时每个人都坐得舒服。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "整体满意度",
+        "polarity": "好评",
+        "touchpoint": "座舱舒适",
+        "quote": "早上一个人通勤时觉得安静",
+        "related": [
+          "晚上接家人出去吃饭时每个人都坐得舒服"
+        ]
+      },
+      "expect": {
+        "scene": "通用 / 特殊场景"
+      },
+      "note": "这条体验自己说了两个场景，归通用"
+    }
+  ]
+}

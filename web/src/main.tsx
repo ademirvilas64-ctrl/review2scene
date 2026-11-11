@@ -8,6 +8,7 @@ import "./styles/base.css";
 import "./styles/cards.css";
 import "./styles/detail.css";
 import "./styles/evidence.css";
+import "./styles/marks.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("缺少 #root 节点");

@@ -231,3 +231,87 @@ def test_fetch_list_skips_reviews_outside_range(db, monkeypatch):
     tasks, reviews = run(go())
     assert reviews == 3  # 三条都记下列表信息
     assert [(t, p.get("show_id"), p.get("page")) for t, p in tasks] == [("fetch_detail", "new1", None), ("fetch_list", None, 2)]
+
+
+def test_fetch_list_keeps_purchase_purposes(db, monkeypatch):
+    """列表里车主勾选的购车用途存下来，重翻时更新；接口没给这个字段时不覆盖已存的值（PLAN §5.1 v4.10）。"""
+    import app.worker.loop as loop
+
+    pages = [
+        {"rowcount": 2, "pagecount": 1, "list": [
+            {"showId": "p1", "posttime": "2022-05-01", "purposes": [{"id": 1, "name": "上下班"}, {"id": 3, "name": "接送小孩"}]},
+            {"showId": "p2", "posttime": "2025-05-01", "purposes": []},
+        ]},
+        {"rowcount": 2, "pagecount": 1, "list": [{"showId": "p1", "posttime": "2022-05-01"}, {"showId": "p2", "purposes": []}]},
+    ]
+
+    class FakeClient:
+        def __init__(self, **_):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def fetch_review_list_page(self, autohome_id, page_no):
+            return pages.pop(0)
+
+    async def no_wait():
+        return None
+
+    monkeypatch.setattr(loop, "AutohomeClient", FakeClient)
+    monkeypatch.setattr(loop, "autohome_wait", no_wait)
+
+    async def go():
+        async with await _conn() as conn:
+            for _ in range(2):
+                await loop._handle_fetch_list(conn, {"study_id": db, "series_id": 1, "payload": {"page": 1}}, None)
+            cur = await conn.execute("SELECT show_id, purposes FROM reviews ORDER BY show_id")
+            return dict(await cur.fetchall())
+
+    assert run(go()) == {"p1": ["上下班", "接送小孩"], "p2": []}
+
+
+def test_model_pause_notice_clears_on_first_success(db, monkeypatch):
+    """模型服务恢复后，重新接手的任务第一次调模型成功就清掉"暂停"提示，不等任务跑完（写卡要二三十分钟）。
+    汽车之家的暂停提示不归模型调用管，照旧等任务做完再清。"""
+    import httpx
+
+    import app.worker.loop as loop
+    from app.llm import client as llm
+
+    real_client = httpx.AsyncClient
+    ok = {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+    monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **kw: real_client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=ok)), **kw))
+    llm._breaker.update(fails=0, opened_at=None)
+    seen = []
+
+    async def handler(conn, task, settings):
+        await llm.chat("https://gw.example.com/v1", "k", "flash", [{"role": "user", "content": "hi"}], max_tokens=5)
+        await asyncio.sleep(0.3)  # 清提示在后台协程里
+        cur = await conn.execute("SELECT error_summary FROM studies WHERE id=%s", (task["study_id"],))
+        seen.append((await cur.fetchone())[0])
+
+    monkeypatch.setitem(loop._HANDLERS, "write_card", handler)
+
+    async def go(notice):
+        async with await _conn() as conn:
+            await conn.execute("DELETE FROM tasks WHERE study_id=%s", (db,))  # 阶段任务每个研究只能有一个
+            await conn.execute("UPDATE studies SET error_summary=%s WHERE id=%s", (notice, db))
+            cur = await conn.execute(
+                "INSERT INTO tasks (study_id, task_type, payload, status) VALUES (%s, 'write_card', '{}', 'running') "
+                "RETURNING id", (db,))
+            task_id = (await cur.fetchone())[0]
+        await loop._run_task({"id": task_id, "study_id": db, "series_id": None, "task_type": "write_card",
+                              "payload": {}, "attempts": 0})
+        async with await _conn() as conn:
+            cur = await conn.execute("SELECT error_summary FROM studies WHERE id=%s", (db,))
+            return (await cur.fetchone())[0]
+
+    assert run(go(loop.BREAKER_NOTICE)) is None and seen == [None]  # 任务还在跑，提示已经清了
+    assert run(go("汽车之家采集暂停：遇到验证码")) is None              # 任务做完时清
+    assert seen[1] == "汽车之家采集暂停：遇到验证码"                     # 调模型成功不清它
+    llm._breaker.update(fails=0, opened_at=None)

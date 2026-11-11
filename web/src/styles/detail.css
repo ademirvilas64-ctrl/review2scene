@@ -181,9 +181,15 @@
   font-size: var(--fs-small);
 }
 
-.rel-list {
+.rel-list,
+.basis-list {
   margin: 4px 0 0;
   padding-left: 16px;
+}
+
+/* 场景依据：原文句子可以点，跳到口碑原文的高亮处（PLAN §7.3 v4.10） */
+.basis-list .chain-link {
+  text-align: left;
 }
 
 /* 页签 */

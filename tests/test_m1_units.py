@@ -137,3 +137,29 @@ def test_parse_response_code_fenced():
 def test_parse_response_with_leading_text():
     raw = '好的，结果如下：{"experiences": []} 以上。'
     assert parse_json_text(raw) == {"experiences": []}
+
+
+def test_purpose_names():
+    from app.sources.autohome import purpose_names
+
+    assert purpose_names({"purposes": [{"id": 1, "name": "上下班"}, {"id": 4, "name": " 自驾游 "}, {"id": 1, "name": "上下班"}]}) == [
+        "上下班", "自驾游"]
+    assert purpose_names({"purposes": []}) == []
+    assert purpose_names({}) is None and purpose_names({"purposes": "上下班"}) is None
+
+
+def test_model_pause_notices_are_recognized():
+    """模型相关的暂停提示（熔断、Key 不对、角色没配）要能认出来，调模型成功时才清得掉；汽车之家的暂停不算。"""
+    import pytest
+
+    from app.llm.client import LlmConfigError
+    from app.llm.config import Settings
+    from app.llm.roles import RoleNotConfigured, resolve_role
+    from app.worker.loop import BREAKER_NOTICE, config_notice, is_model_notice, role_notice
+
+    with pytest.raises(RoleNotConfigured) as missing:
+        resolve_role(Settings(), "write_card")
+    assert is_model_notice(BREAKER_NOTICE)
+    assert is_model_notice(config_notice(LlmConfigError("401 访问秘钥无效")))
+    assert is_model_notice(role_notice(missing.value))
+    assert not is_model_notice("汽车之家采集暂停：遇到验证码") and not is_model_notice(None)

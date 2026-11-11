@@ -1,14 +1,16 @@
-"""写卡（PLAN §6.4–§6.7，v4.8）。
+"""写卡（PLAN §6.4–§6.7，v4.8；v4.10 只判到用车场景；v4.11 场景卡按"主题 × 场景"出）。
 
-一张卡 = 同一主题、同一要点、同一体验方向的一组体验在某个场景版本下的集合。
-1. 门槛：按"主题 × 要点 × 方向"数车主，达到 max(最少车主数, 范围内车主 × 最低占比) 才出卡。
-   场景不是门槛：没说明场景的体验同样算数（v4.8 前它们一开始就出局，外观、车机这类话题因此一张卡都没有）。
-2. 拆场景版本：车主数也达到门槛的场景单元单独成卡；其余（没说明场景的、场景零散的）合成一张"场景未说明"的卡，
-   车主数同样要达到门槛。每张卡都不低于门槛，每个达到门槛的要点至少一张卡。
-3. 数量按证据定，不设正负、定位、阶段配额（§6.6）；超过上限时先保证每个要点一张，再按车主数补其余版本。
-4. 写卡："写卡"角色按受控词表生成；代码校验枚举、父子关系、段落引用、车型名；
+两种卡，每条体验只进一张：
+1. 场景卡（v4.11）：同一主题、同一具体用车场景（通用以外的 9 个）、同一方向的全部体验，不按要点切开，
+   至少"场景卡最少车主数"（默认 2，固定人数）。卡上记包含的要点。v4.10 时先按要点切、再按场景切，
+   ES8 近 3 年 465 条带具体场景的体验摊到 234 格里，只有 29 格够 3 位车主，写进去的只有 11 张。
+2. 通用卡：其余体验（没说明场景的、补能停车这类特殊情形、具体场景只有 1 位车主的）按"主题 × 要点 × 方向"出卡，
+   门槛 max(最少车主数, 范围内车主 × 最低占比)。场景不是门槛：没说明场景的体验同样算数。
+3. 数量按证据定，不设正负、定位、阶段配额（§6.6）；超过上限时先写场景卡，剩下的名额按主题轮流写通用卡。
+4. 写卡："写卡"角色按受控词表生成；代码校验枚举、段落引用、车型名；
    "校验"角色核对故事里的事实能否在引用的节点里找到。有问题重写一次，仍有问题的记在卡上。
-5. 证据：每张卡关联全部支撑引文；同一主题、方向相反的体验记为反向声音；
+   v4.10：不再填用户价值 KANO；价值主题（需求类别）必须有且只有一个，10 个值加"其他"。
+5. 证据：每张卡关联全部支撑引文（场景依据是体验的"情境"节点，跟着进卡）；同一主题、方向相反的体验记为反向声音；
    原因按提到的车主数排序编号，只有 1 位车主的是孤证（界面据 owner_count 显示）。
 """
 
@@ -29,25 +31,43 @@ from app.db import aconnect
 from app.llm.config import Settings, param_int
 from app.llm.client import BreakerOpen, LlmConfigError
 from app.llm.roles import BadOutput, RoleNotConfigured, call_json
+from app.marks import card_ident, relink_marks, unique_ident
 from app.taxonomy import (
-    INCUBATING_FAMILY, PRODUCT_CATEGORY, Vocab, build_vocab, card_problems, domain_of,
-    load_library, positioning_of,
+    GENERAL_MAIN_SCENE, INCUBATING_FAMILY, OTHER_VALUE_THEME, PRODUCT_CATEGORY, Vocab, build_vocab, card_problems,
+    domain_of, feishu_tags, load_library, positioning_of, scene_order, split_multi,
 )
 
 logger = logging.getLogger(__name__)
 
-CARD_VERSION = "m5-card-v2"
+CARD_VERSION = "m6-card-v2"
 VERIFY_VERSION = "m5-verify-v1"
 MAX_EXPS_IN_PROMPT = 40
 MAX_VERIFY_QUOTES = 30  # 校验时每类节点最多给几条原文
 DEFAULT_MIN_OWNERS, DEFAULT_MIN_PCT, DEFAULT_CARD_MAX = 3, 1.0, 300
+DEFAULT_SCENE_MIN_OWNERS = 2  # 场景卡门槛：固定人数，不按范围内车主的比例（v4.11）
 
 ROLE_KEYS = {"情境": "ctx", "触点": "tp", "体验": "exp", "影响": "imp", "对照": "cmp", "应对": "cope"}
 KEY_ROLES = {v: k for k, v in ROLE_KEYS.items()}
 NODE_ORDER = ["ctx", "tp", "exp", "r", "imp", "cmp", "cope", "ins"]
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
 OPPOSITE = {"正向": "负向", "负向": "正向"}
-MAIN_ORDER_HINT = ["家庭", "工作", "个人", "通用"]
+MAX_BASIS = 5  # 卡上最多记几条场景依据
+NO_SCENE_NOTE = "车主大多没有交代具体场景"
+
+# 价值主题 = 需求类别（PLAN §6.7 v4.10）：每个值回答"车主想要什么"，写进写卡提示词
+VALUE_THEME_NEEDS = {
+    "身心舒适": "身体舒服、不累、放松，心情愉快（长途坐着不累、车里安静、不晕车）",
+    "安全安心": "人和车都安全，心里踏实、不提心吊胆（家人坐着放心、不怕剐蹭、不怕半路没电）",
+    "便利效率": "省时省力、少操作、少折腾（补能不排队、东西随手放、一步就办完）",
+    "关怀陪伴": "照顾好家人和同行的人，自己也被照顾、被陪伴（老人上下车方便、孩子路上不闹、车记得我的习惯）",
+    "娱乐趣味": "好玩、有乐趣、能打发时间（车里看电影、开起来有乐趣、新奇玩法）",
+    "社交价值": "和别人互动、分享、被认可（朋友夸、带朋友一起玩、车友活动）",
+    "身份地位": "体面、有面子、被尊重（接待客户有面子、开出去显档次）",
+    "求知学习": "获取信息、学东西、了解新事物（弄懂车的状态、孩子路上学东西）",
+    "品质品味": "审美和质感上的满足，认同设计与做工（颜值高、用料高级、做工精致）",
+    "经济价值": "省钱、划算、保值（电费低、免费权益、保养便宜）",
+    OTHER_VALUE_THEME: "以上都不合适时",
+}
 
 # 研究车型名之外再查一遍常见品牌，检查多车型卡的故事里有没有写进车型（PLAN §7.2）。
 # 理想、大众、小米、红旗、长安、深蓝、坦克也是常用词（"效果不理想""大众化"），只按带型号的写法查。
@@ -80,7 +100,7 @@ class Exp:
     polarity: str
     direction: str
     theme: str
-    scene: tuple[str, str, str] | None
+    scene: str | None   # 用车场景（v4.10 只到一级）；None = 车主没说明场景
     aspect: str
     share_signal: str
     owner: str
@@ -88,22 +108,39 @@ class Exp:
     buy_price: str | None
     point: str = ""
     nodes: list[Node] = field(default_factory=list)
+    basis_node: int | None = None   # 场景依据：这条体验的一个"情境"节点
+    purpose: str | None = None      # 场景依据：对得上的购车用途
 
     @property
     def point_key(self) -> str:
         """要点；要点归并之前的老研究没有要点，按说法算。"""
         return self.point or self.aspect or self.theme
 
+    @property
+    def basis_quote(self) -> str | None:
+        return next((n.quote for n in self.nodes if n.id == self.basis_node), None) if self.basis_node else None
+
 
 @dataclass
 class Candidate:
     theme: str
-    point: str
+    point: str     # 通用卡的要点；场景卡为空，包含的要点见 points()
     direction: str
-    scene: tuple[str, str, str] | None  # None = 场景未说明（含零散、不够单独成卡的场景）
+    scene: str     # 用车场景；通用卡是"通用 / 特殊场景"，里面还有没说明场景的、零散场景的体验
     exps: list[Exp]
-    point_owners: int = 0  # 同主题、同要点、同方向的车主数（全部场景版本）
-    rank: int = 0          # 在同一要点的场景版本里按车主数的名次，0 = 代表卡
+    point_owners: int = 0  # 通用卡：同主题、同要点、同方向的车主数（含进了场景卡的）；场景卡：卡上的车主数
+    kind: str = "general"  # "scene" 场景卡 | "general" 通用卡
+
+    @property
+    def scene_card(self) -> bool:
+        return self.kind == "scene"
+
+    def points(self) -> list[tuple[str, int]]:
+        """卡里包含的要点和各几位车主，车主多的在前。"""
+        owners: dict[str, set[str]] = defaultdict(set)
+        for e in self.exps:
+            owners[e.point_key].add(e.owner)
+        return sorted(((p, len(o)) for p, o in owners.items()), key=lambda x: (-x[1], x[0]))
 
     @property
     def owners(self) -> set[str]:
@@ -115,23 +152,49 @@ class Candidate:
 
     @property
     def positioning(self) -> str:
-        return domain_of(self.scene[0]) if self.scene else ""
+        return domain_of(self.scene)
+
+    @property
+    def general(self) -> bool:
+        return self.scene == GENERAL_MAIN_SCENE
+
+    @property
+    def mostly_unstated(self) -> bool:
+        """通用卡里多数车主没说明场景：卡面加"场景未说明"，写故事时不编场景。"""
+        return self.general and 2 * len({e.owner for e in self.exps if not e.scene}) > len(self.owners)
 
     def scene_note(self) -> dict[str, Any]:
-        """场景未说明的卡：多少位车主没说明场景，另有哪些零散的场景（各几位车主）。"""
-        if self.scene is not None:
-            return {}
-        scattered: dict[tuple[str, str, str], set[str]] = defaultdict(set)
-        for e in self.exps:
-            if e.scene:
-                scattered[e.scene].add(e.owner)
-        return {
-            "no_scene": len({e.owner for e in self.exps if not e.scene}),
-            "scattered": [
-                {"main": m, "sub": s, "stage": st, "owners": len(o)}
-                for (m, s, st), o in sorted(scattered.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-            ],
-        }
+        """场景说明：依据（原文句子、购车用途，各几位车主）；通用卡另记没说明场景的、特殊情形的车主数和零散场景。"""
+        note: dict[str, Any] = {}
+        if self.general:
+            scattered: dict[str, set[str]] = defaultdict(set)
+            for e in self.exps:
+                if e.scene and e.scene != GENERAL_MAIN_SCENE:
+                    scattered[e.scene].add(e.owner)
+            note["no_scene"] = len({e.owner for e in self.exps if not e.scene})
+            note["general"] = len({e.owner for e in self.exps if e.scene == GENERAL_MAIN_SCENE})
+            note["scattered"] = [
+                {"main": m, "owners": len(o)}
+                for m, o in sorted(scattered.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+            ]
+        based = [e for e in self.exps if e.scene == self.scene]
+        quotes: dict[str, dict[str, Any]] = {}
+        purposes: dict[str, set[str]] = defaultdict(set)
+        for e in based:
+            if e.basis_quote:
+                q = quotes.setdefault(e.basis_quote, {"kind": "text", "quote": e.basis_quote, "review": e.review_id,
+                                                      "owners": set()})
+                q["owners"].add(e.owner)
+            if e.purpose:
+                purposes[e.purpose].add(e.owner)
+        basis = sorted(quotes.values(), key=lambda q: -len(q["owners"]))[:MAX_BASIS]
+        basis += [{"kind": "purpose", "purpose": p, "owners": o}
+                  for p, o in sorted(purposes.items(), key=lambda kv: -len(kv[1]))[:3]]
+        note["basis"] = [{**b, "owners": len(b["owners"])} for b in basis]
+        note["stated"] = len({e.owner for e in based if e.basis_quote or e.purpose})
+        if self.scene_card:
+            note["points"] = [{"point": p, "owners": n} for p, n in self.points()]
+        return note
 
 
 # ── 门槛、拆卡与上限 ──────────────────────────────────────────────────────────
@@ -160,60 +223,71 @@ def owner_threshold(total_owners: int, params: dict[str, str]) -> int:
     return max(minimum, math.ceil(total_owners * pct / 100 - 1e-9))
 
 
-def build_cards(exps: list[Exp], threshold: int) -> list[Candidate]:
-    """按"主题 × 要点 × 方向"数车主，达到门槛的再拆场景版本（PLAN §6.4 第 5 条）。"""
-    groups: dict[tuple[str, str, str], list[Exp]] = defaultdict(list)
+def _scene_rank() -> dict[str, int]:
+    return {m: i for i, m in enumerate(scene_order(list(feishu_tags()["main_scenes"])))}
+
+
+def build_cards(exps: list[Exp], threshold: int, scene_threshold: int = DEFAULT_SCENE_MIN_OWNERS) -> list[Candidate]:
+    """先出场景卡（主题 × 方向 × 具体场景，至少 scene_threshold 位车主），
+    剩下的体验按"主题 × 要点 × 方向"出通用卡（至少 threshold 位车主）（PLAN §6.4 第 4 条，v4.11）。"""
+    scene_groups: dict[tuple[str, str, str], list[Exp]] = defaultdict(list)
     for e in exps:
-        groups[(e.theme, e.point_key, e.direction)].append(e)
+        if e.scene and e.scene != GENERAL_MAIN_SCENE:
+            scene_groups[(e.theme, e.direction, e.scene)].append(e)
     cards: list[Candidate] = []
-    for (theme, point, direction), members in groups.items():
+    in_scene: set[int] = set()
+    for (theme, direction, scene), members in scene_groups.items():
         owners = {e.owner for e in members}
-        if len(owners) < threshold:
-            continue
-        by_scene: dict[tuple[str, str, str] | None, list[Exp]] = defaultdict(list)
-        for e in sorted(members, key=lambda x: x.id):
-            by_scene[e.scene].append(e)
-        versions: list[Candidate] = []
-        rest: list[Exp] = []
-        for scene, items in by_scene.items():
-            if scene is not None and len({e.owner for e in items}) >= threshold:
-                versions.append(Candidate(theme, point, direction, scene, items))
-            else:
-                rest += items
-        # 没说明场景的和零散的场景合成一张；没有场景版本单独成卡时，rest 就是整个要点，必然够门槛
-        if rest and len({e.owner for e in rest}) >= threshold:
-            versions.append(Candidate(theme, point, direction, None, sorted(rest, key=lambda x: x.id)))
-        versions.sort(key=lambda c: (-len(c.owners), c.scene is None, c.scene or ()))
-        for rank, c in enumerate(versions):
-            c.point_owners, c.rank = len(owners), rank
-        cards += versions
+        if len(owners) >= max(1, scene_threshold):
+            cards.append(Candidate(theme, "", direction, scene, sorted(members, key=lambda x: x.id),
+                                   point_owners=len(owners), kind="scene"))
+            in_scene.update(e.id for e in members)
+
+    point_owners: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    rest: dict[tuple[str, str, str], list[Exp]] = defaultdict(list)
+    for e in sorted(exps, key=lambda x: x.id):
+        key = (e.theme, e.point_key, e.direction)
+        point_owners[key].add(e.owner)
+        if e.id not in in_scene:
+            rest[key].append(e)
+    for (theme, point, direction), members in rest.items():
+        if len({e.owner for e in members}) >= threshold:
+            cards.append(Candidate(theme, point, direction, GENERAL_MAIN_SCENE, members,
+                                   point_owners=len(point_owners[(theme, point, direction)])))
     return cards
 
 
 def apply_cap(cards: list[Candidate], cap: int) -> list[Candidate]:
-    """超过上限时先保证每个要点有一张（车主最多的版本），再按车主数补其余场景版本。
+    """超过上限时先写场景卡（本身超过上限就按车主数取），剩下的名额写通用卡（PLAN §6.6 v4.11）。
 
-    要点多于上限时按主题轮流取：先取每个主题车主最多的要点，再取每个主题的第二个……
+    通用卡按主题轮流取：先取每个主题车主最多的要点，再取每个主题的第二个……
     只按车主数取的话，大主题靠后的要点会把小主题的头几个要点挤掉（ES8：外观第 21 个要点挤掉了车机的第 5 个）。
     """
     if len(cards) <= cap:
         return cards
-    leads = [c for c in cards if c.rank == 0]
+    rank = _scene_rank()
+    scene = sorted((c for c in cards if c.scene_card),
+                   key=lambda c: (-len(c.owners), rank.get(c.scene, 99), c.theme, c.direction))
+    if len(scene) >= cap:
+        return scene[:cap]
     by_theme: dict[str, list[Candidate]] = defaultdict(list)
-    for c in sorted(leads, key=lambda c: (-c.point_owners, c.point, c.direction)):
+    for c in sorted((c for c in cards if not c.scene_card), key=lambda c: (-len(c.owners), c.point, c.direction)):
         by_theme[c.theme].append(c)
     place = {id(c): i for group in by_theme.values() for i, c in enumerate(group)}
-    ranked = sorted(leads, key=lambda c: (place[id(c)], -c.point_owners, c.theme, c.point))
-    ranked += sorted((c for c in cards if c.rank > 0), key=lambda c: (-len(c.owners), c.theme, c.point))
-    return ranked[:cap]
+    general = sorted((c for g in by_theme.values() for c in g),
+                     key=lambda c: (place[id(c)], -len(c.owners), c.theme, c.point))
+    return scene + general[:cap - len(scene)]
 
 
 def order_for_numbering(cards: list[Candidate], theme_owners: dict[str, int]) -> list[Candidate]:
-    """编号顺序：主题按提及车主数降序；主题内按要点车主数降序，同一要点的场景版本挨着，代表卡在前。"""
-    return sorted(cards, key=lambda c: (
-        -theme_owners.get(c.theme, 0), c.theme, -c.point_owners, c.point,
-        0 if c.direction == "正向" else 1, c.rank,
-    ))
+    """编号顺序：场景卡在前，按用车场景（工作 → 家庭 → 个人）、车主数；
+    通用卡在后，主题按提及车主数降序，主题内按要点车主数降序。"""
+    rank = _scene_rank()
+    scene = sorted((c for c in cards if c.scene_card), key=lambda c: (
+        rank.get(c.scene, 99), -len(c.owners), c.theme, 0 if c.direction == "正向" else 1))
+    general = sorted((c for c in cards if not c.scene_card), key=lambda c: (
+        -theme_owners.get(c.theme, 0), c.theme, -c.point_owners, c.point, 0 if c.direction == "正向" else 1))
+    return scene + general
 
 
 # ── 卡片层面的推导 ────────────────────────────────────────────────────────────
@@ -254,15 +328,6 @@ def card_polarity(c: Candidate) -> str:
     return "不及预期" if counts["不及预期"] >= counts["不满"] else "不满"
 
 
-def user_value_hint(c: Candidate) -> str:
-    owners = len(c.owners)
-    level = "高需求" if owners >= 5 else "中需求" if owners >= 2 else "弱需求"
-    if c.direction == "负向":
-        return f"必备 - {level}" if owners >= 5 else f"期望 - {level}"
-    shared = any(e.polarity == "值得分享" or e.share_signal not in ("", "无", None) for e in c.exps)
-    return f"魅力 - {level}" if shared else f"期望 - {level}"
-
-
 def vehicle_rule(c: Candidate) -> tuple[str | None, str]:
     """70% 以上证据来自同一车型时故事里可以写这款车，否则不写任何车型名（PLAN §7.2）。"""
     counts = Counter(e.series_name for e in c.exps)
@@ -287,20 +352,24 @@ CARD_PROMPT = """\
 你是智能座舱场景研究员，把一组车主体验写成一张场景卡（对齐场景库的字段）。
 
 ## 输入
-- card_type / direction：卡片的体验类型和方向；theme：主题；point：这组体验说的是哪件事（要点）。
-- scene：已确定的场景单元（不要改）；为 null 表示车主没有交代具体场景。
+- card_type / direction：卡片的体验类型和方向；theme：主题。
+- 两种卡：
+  - 通用卡给 point：这组体验说的是哪件事（要点）；
+  - 场景卡给 points：同一个用车场景下，车主对这个主题说到的几件事（要点和各几位车主）。场景卡讲的是"在这个场景里，车主对这个主题的体验"。
+- scene：已确定的用车场景（不要改）；带 note"车主大多没有交代具体场景"时，表示这组车主多数没交代场景。
 - evidence：每条口碑的拆招节点，节点 id 形如 n12，role 是节点角色，quote 是原文引文。
-- vehicle_rule：能不能写车型名。user_value_hint：用户价值的参考初值。
+- vehicle_rule：能不能写车型名。
 
 ## 写作规则
 1. 只用给定节点里的事实，不编造、不补全；口碑里没提到的不要写。
 2. paragraphs：第一人称 2–3 段，依次是 情境 → 体验与原因 → 期望。
-   scene 为 null 时不要编造时间、地点、同行人，改为：遇到了什么、为什么 → 带来的影响、怎么应对或和以前比怎样
+   scene 带 note"车主大多没有交代具体场景"时，不要编造时间、地点、同行人，改为：遇到了什么、为什么 → 带来的影响、怎么应对或和以前比怎样
    （证据里没有影响、应对、对照节点时，这一段写体验细节，refs 填 exp 和用到的原因）→ 期望；
    证据里有情境节点时可以照实写。每段的 refs 列出它依据的节点键
    （ctx 情境、tp 触点、exp 体验、r1/r2… 原因、imp 影响、cmp 对照、cope 应对）。
    除最后的期望段外每段至少引用 1 个节点；期望段没有直接证据时 refs 为空。不要在段落里写标题。
 3. title：不超过 16 个字，点明场景（有的话）和体验，例如"长途带娃路上的冷饮与温水""车机开机要等好几秒"。
+   场景卡的故事可以覆盖几个要点，车主多的要点多写；标题点明场景和主题，例如"长途出游时的车内空间"。
 4. pain：负向卡写痛点；正向卡写期望（车主看重、希望延续或推广的体验），有对照证据时补一句以前的麻烦。
 5. insight：一句话需求洞察（由节点推导）。featureLogic：产品卡写功能逻辑，概念卡写概念介绍，一两句。
 6. breakdown：
@@ -311,9 +380,11 @@ CARD_PROMPT = """\
    - mainRole（主要角色）：{main_roles}。看不出车主属于哪类人时用"车主 - 通用"。
    - mainSeat / otherSeats（位置）：{seats}
    - otherRoles（其他角色）：{other_roles}
-   - valueTheme（价值主题）：{value_themes}
-   - userValue（用户价值）：{user_values}
    角色、位置要有情境证据；没有证据时 otherRoles、otherSeats 填"无"。
+   - valueTheme（价值主题，也就是需求类别）：只填一个，回答"车主在这组体验里想要什么"。按车主真正在意的东西选，不按功能归类：
+     同一个功能在不同的卡上可以是不同的需求（换电："免费换电省钱"是经济价值，"五分钟换满电"是便利效率，
+     "不用担心电池衰减"是安全安心）。都不合适时填"其他"，不要硬套。可选值（名称：车主想要什么）：
+{value_themes}
 8. type：需求能对上下面"现有产品"中的某一个时填"产品"，productSubcategory 填该产品名（原样）；
    否则填"概念"，productSubcategory 写一个简短的概念名（可以沿用"已有概念"），conceptCategory 从 {concept_categories} 里选。
    现有产品（产品名：功能逻辑）：
@@ -328,7 +399,7 @@ CARD_PROMPT = """\
   "breakdown": {{"ctx": {{"text": "…", "ids": ["n1"]}}, "exp": {{"text": "…", "ids": ["n2"]}},
                  "reasons": [{{"text": "…", "ids": ["n3", "n7"]}}]}},
   "mainRole": "…", "mainSeat": "…", "otherRoles": "…", "otherSeats": "…",
-  "valueTheme": "…", "userValue": "…",
+  "valueTheme": "…",
   "type": "概念", "productSubcategory": "…", "conceptCategory": "…"
 }}
 """
@@ -350,8 +421,7 @@ def card_prompt(vocab: Vocab) -> str:
         main_roles="、".join(vocab.main_roles),
         seats="、".join(vocab.seats),
         other_roles="、".join(vocab.other_roles),
-        value_themes="、".join(vocab.value_themes),
-        user_values="、".join(vocab.user_values),
+        value_themes="\n".join(f"     - {v}：{VALUE_THEME_NEEDS.get(v, '')}" for v in vocab.value_theme_options),
         concept_categories="、".join(vocab.concept_categories),
         products=products,
         concepts="、".join(vocab.concept_names),
@@ -488,7 +558,6 @@ def _assemble(c: Candidate, data: dict[str, Any], short_ids: dict[str, Node], vo
         paragraphs.append({"text": text, "refs": refs})
 
     title = re.sub(r"[\[\]【】]", "", str(data.get("title") or "")).strip()
-    main, sub, stage = c.scene or ("", "", "")
     card_type = data.get("type") if data.get("type") in ("产品", "概念") else "概念"
     subcat = str(data.get("productSubcategory") or "").strip()
     if card_type == "产品":
@@ -500,8 +569,8 @@ def _assemble(c: Candidate, data: dict[str, Any], short_ids: dict[str, Node], vo
         category = cc if cc in vocab.concept_categories else ""
     fields = {
         "market": market_of(list({e.review_id: e.buy_price for e in c.exps}.values())),
-        "positioning": positioning_of(main) if main else "",
-        "mainScene": main, "subScene": sub, "stage": stage,
+        # 用车场景只判一级（v4.10）：子场景、用车阶段留空
+        "positioning": positioning_of(c.scene), "mainScene": c.scene, "subScene": "", "stage": "",
         "mainRole": str(data.get("mainRole") or "").strip(),
         "mainSeat": str(data.get("mainSeat") or "").strip(),
         "otherRoles": re.sub(r"\s*[,，、]\s*", ",", str(data.get("otherRoles") or "").strip()),
@@ -513,13 +582,20 @@ def _assemble(c: Candidate, data: dict[str, Any], short_ids: dict[str, Node], vo
         "title": title,
         "source": "社区论坛",
         "valueTheme": str(data.get("valueTheme") or "").strip(),
-        "userValue": str(data.get("userValue") or "").strip(),
+        "userValue": "",  # 用户价值 KANO 停用（v4.10）
         "type": card_type,
         "productSubcategory": subcat,
         "productFamily": family,
     }
 
     issues = card_problems(fields, vocab)
+    # 价值主题必须是一个词表里的值（含"其他"）；填了词表外的或填了两个，重写后还不对就记为"其他"并标出来
+    themes = split_multi(re.sub(r"[，、/]", ",", fields["valueTheme"]))
+    if len(themes) == 1 and themes[0] in vocab.value_theme_options:
+        fields["valueTheme"] = themes[0]
+    else:
+        fields["valueTheme"] = OTHER_VALUE_THEME
+        issues = [f"{i}，记为「{OTHER_VALUE_THEME}」" if i.startswith("价值主题") else i for i in issues]
     if card_type == "概念" and not category:
         issues.append("概念类别不在飞书类别里")
     if not title:
@@ -567,15 +643,15 @@ async def write_one(
     nodes_by_id = {n.id: n for e in c.exps for n in e.nodes}
     shown = {n.id for n in short_ids.values()}
     _, rule = vehicle_rule(c)
-    scene = None
-    if c.scene:
-        scene = {"positioning": positioning_of(c.scene[0]), "mainScene": c.scene[0],
-                 "subScene": c.scene[1], "stage": c.scene[2]}
-    payload = {
-        "card_type": card_polarity(c), "direction": c.direction, "theme": c.theme, "point": c.point,
-        "scene": scene, "vehicle_rule": rule, "user_value_hint": user_value_hint(c),
-        "evidence": evidence,
-    }
+    scene: dict[str, Any] = {"mainScene": c.scene, "positioning": positioning_of(c.scene)}
+    if c.mostly_unstated:
+        scene["note"] = NO_SCENE_NOTE
+    payload: dict[str, Any] = {"card_type": card_polarity(c), "direction": c.direction, "theme": c.theme}
+    if c.scene_card:
+        payload["points"] = [{"point": p, "owners": n} for p, n in c.points()[:8]]
+    else:
+        payload["point"] = c.point
+    payload.update({"scene": scene, "vehicle_rule": rule, "evidence": evidence})
     messages = [
         {"role": "system", "content": card_prompt(vocab)},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -616,9 +692,9 @@ async def _load(conn, study_id: int) -> list[Exp]:
     cur = await conn.execute(
         """
         SELECT e.id, e.review_id, e.series_id, s.name, e.polarity, e.direction, e.theme,
-               e.main_scene, e.sub_scene, e.stage, coalesce(e.aspect, ''), coalesce(e.share_signal, '无'),
+               e.main_scene, coalesce(e.aspect, ''), coalesce(e.share_signal, '无'),
                coalesce(r.author_id, r.username, 'review:' || r.id), r.post_time, r.buy_price,
-               coalesce(e.point, '')
+               coalesce(e.point, ''), e.scene_node_id, e.scene_purpose
         FROM experiences e
         JOIN reviews r ON r.id = e.review_id
         JOIN series s ON s.id = e.series_id
@@ -629,9 +705,10 @@ async def _load(conn, study_id: int) -> list[Exp]:
     )
     exps = {}
     for row in await cur.fetchall():
-        scene = (row[7], row[8], row[9]) if row[7] else None
-        exps[row[0]] = Exp(row[0], row[1], row[2], row[3], row[4], row[5], row[6], scene,
-                           row[10], row[11], row[12], row[13], row[14], point=row[15])
+        # v4.10 前的研究体验上还有子场景、用车阶段，这里只用用车场景
+        exps[row[0]] = Exp(row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7] or None,
+                           row[8], row[9], row[10], row[11], row[12], point=row[13],
+                           basis_node=row[14], purpose=row[15])
     cur = await conn.execute(
         """
         SELECT n.id, n.experience_id, n.role, n.text, n.quote FROM experience_nodes n
@@ -660,12 +737,13 @@ async def run_write_cards(study_id: int, settings: Settings, semaphore=None) -> 
 
     total_owners = len({e.owner for e in exps})
     threshold = owner_threshold(total_owners, settings.params)
+    scene_threshold = max(1, param_int(settings.params, "scene_card_min_owners", DEFAULT_SCENE_MIN_OWNERS))
     cap = max(1, param_int(settings.params, "card_max", DEFAULT_CARD_MAX))
     theme_owners: dict[str, set[str]] = defaultdict(set)
     for e in exps:
         theme_owners[e.theme].add(e.owner)
 
-    built = build_cards(exps, threshold)
+    built = build_cards(exps, threshold, scene_threshold)
     chosen = order_for_numbering(apply_cap(built, cap), {t: len(o) for t, o in theme_owners.items()})
 
     limit = 2 * param_int(settings.params, "llm_concurrency", 6)
@@ -682,27 +760,35 @@ async def run_write_cards(study_id: int, settings: Settings, semaphore=None) -> 
         # 大面积失败多半是模型服务出了问题：整个任务重试（已写好的卡在缓存里，不会重复调用）
         raise RuntimeError(f"{len(failed)}/{len(chosen)} 张卡写卡失败，例如：{failed[0]}")
 
-    # 反向声音；同一要点、同一方向里没说明场景的口碑
+    # 反向声音；没说明场景的口碑：通用卡按同一要点、场景卡按同一主题（同方向）算
     by_theme_dir: dict[tuple[str, str], list[Exp]] = defaultdict(list)
-    no_scene_reviews: dict[tuple[str, str, str], set[int]] = defaultdict(set)
+    no_scene_reviews: dict[tuple[str, ...], set[int]] = defaultdict(set)
     for e in exps:
         by_theme_dir[(e.theme, e.direction)].append(e)
         if not e.scene:
             no_scene_reviews[(e.theme, e.point_key, e.direction)].add(e.review_id)
+            no_scene_reviews[(e.theme, e.direction)].add(e.review_id)
 
-    points = {(c.theme, c.point, c.direction) for c in built}
+    n_scene = sum(1 for c in built if c.scene_card)
     async with await aconnect() as conn:
         async with conn.transaction():
             await conn.execute("DELETE FROM cards WHERE study_id=%s", (study_id,))
+            seen: dict[str, int] = {}
             for short_no, d in enumerate(drafts, 1):
-                await _insert_card(conn, study_id, short_no, d, by_theme_dir, no_scene_reviews)
+                await _insert_card(conn, study_id, short_no, d, by_theme_dir, no_scene_reviews, seen)
+            # 旧卡删了、编号重排了：把标记按身份键重新对到新卡上（PLAN §7.9 v4.12）
+            await relink_marks(conn, study_id)
             notes = {
-                "owners": total_owners, "threshold": threshold, "cap": cap,
-                "points": len(points), "versions": len(built), "selected": len(chosen),
-                "written": len(drafts), "failed": len(failed),
-                "no_scene": sum(1 for d in drafts if d.cand.scene is None),
+                "owners": total_owners, "threshold": threshold, "scene_threshold": scene_threshold, "cap": cap,
+                # 达到门槛的：场景卡、通用卡（即要点）；versions 是两种合计
+                "scene_cards": n_scene, "points": len(built) - n_scene, "versions": len(built),
+                "selected": len(chosen), "written": len(drafts), "failed": len(failed),
+                # 写出的场景卡、通用卡张数，通用卡里多数车主没说明场景的张数（v4.10 起不再有"场景未说明"的卡）
+                "scene_written": sum(1 for d in drafts if d.cand.scene_card),
+                "general": sum(1 for d in drafts if not d.cand.scene_card),
+                "no_scene": sum(1 for d in drafts if d.cand.mostly_unstated),
                 "with_issues": sum(1 for d in drafts if d.issues),
-                "warning": _warning(threshold, len(points), len(built), len(chosen), exps),
+                "warning": _warning(threshold, scene_threshold, n_scene, len(built) - n_scene, len(chosen), exps),
             }
             await conn.execute(
                 "UPDATE studies SET card_count=%s, "
@@ -713,31 +799,39 @@ async def run_write_cards(study_id: int, settings: Settings, semaphore=None) -> 
     return notes
 
 
-def _warning(threshold: int, n_points: int, n_built: int, n_chosen: int, exps: list[Exp]) -> str | None:
-    if not n_points:
+def _warning(threshold: int, scene_threshold: int, n_scene: int, n_general: int, n_chosen: int,
+             exps: list[Exp]) -> str | None:
+    if not n_scene and not n_general:
         reviews = len({e.review_id for e in exps})
         return (
-            f"{reviews} 条口碑里没有哪个要点达到出卡门槛（{threshold} 位车主）。"
+            f"{reviews} 条口碑里没有哪个要点达到出卡门槛（通用卡 {threshold} 位车主、场景卡 {scene_threshold} 位）。"
             "可以放宽口碑时间范围、加竞品车型或小红书来源补充证据，各主题的要点仍可在主题总览里看。"
         )
-    if n_chosen < n_built and n_points > n_chosen:
+    if n_chosen >= n_scene + n_general:
+        return None
+    if n_scene >= n_chosen:
         return (
-            f"{n_points} 个要点达到门槛（共 {n_built} 个场景版本），超过单次上限 {n_chosen} 张："
-            f"按主题轮流取（先取每个主题车主最多的要点），写了 {n_chosen} 个要点各一张，其余要点没写卡，在主题总览里能看到。"
-            "可以在设置页调高出卡门槛或上限。"
+            f"场景卡有 {n_scene} 张，本身就超过单次上限 {n_chosen} 张：按车主数写了 {n_chosen} 张场景卡，通用卡一张没写，"
+            f"{n_general} 个要点在主题总览里能看到。可以在设置页调高上限。"
         )
-    if n_chosen < n_built:
-        return (
-            f"达到门槛的场景版本共 {n_built} 个，超过单次上限，只写了 {n_chosen} 张："
-            "每个要点都写了车主最多的一张，其余场景版本按车主数取。上限可在设置页调整。"
-        )
-    return None
+    return (
+        f"场景卡 {n_scene} 张全部写了；通用卡有 {n_general} 个要点达到门槛，超过剩下的名额，"
+        f"按主题轮流取（先取每个主题车主最多的要点）写了 {n_chosen - n_scene} 张，其余要点在主题总览里能看到。"
+        "可以在设置页调高上限。"
+    )
 
 
 async def _insert_card(conn, study_id: int, short_no: int, d: Draft,
                        by_theme_dir: dict[tuple[str, str], list[Exp]],
-                       no_scene_reviews: dict[tuple[str, str, str], set[int]]) -> None:
+                       no_scene_reviews: dict[tuple[str, str, str], set[int]],
+                       seen_idents: dict[str, int]) -> None:
     c, f = d.cand, d.fields
+    note = c.scene_note()
+    ident = unique_ident(
+        card_ident(c.theme, c.direction, f["mainScene"] or None, c.point or None, note,
+                   None, f["subScene"] or None, f["stage"] or None),
+        seen_idents,
+    )
     support_reviews = c.reviews
     counter_exps = by_theme_dir.get((c.theme, OPPOSITE[c.direction]), [])
     counter_reviews = {e.review_id for e in counter_exps}
@@ -750,23 +844,25 @@ async def _insert_card(conn, study_id: int, short_no: int, d: Draft,
            story, pain, insight, feature_logic, title, source, value_theme, user_value,
            card_type, product_subcategory, product_family, category,
            review_count, owner_count, point_owner_count, counter_count, no_scene_count, scene_note,
-           first_post, last_post, issues)
+           first_post, last_post, issues, ident)
         VALUES (%s,%s,%s,%s,%s,%s,%s, %s,%s,%s,%s,%s,%s,%s,%s,%s, %s,%s,%s,%s,%s,%s,%s,%s,
-                %s,%s,%s,%s, %s,%s,%s,%s,%s,%s, %s,%s,%s)
+                %s,%s,%s,%s, %s,%s,%s,%s,%s,%s, %s,%s,%s, %s)
         RETURNING id
         """,
         (
-            study_id, short_no, f"R2S-{study_id}-{short_no:02d}", c.theme, c.point, card_polarity(c), c.direction,
+            study_id, short_no, f"R2S-{study_id}-{short_no:02d}", c.theme, c.point or None, card_polarity(c),
+            c.direction,
             f["market"], f["positioning"] or None, f["mainScene"] or None, f["subScene"] or None,
             f["stage"] or None, f["mainRole"],
             f["mainSeat"], f["otherRoles"], f["otherSeats"], f["story"], f["pain"], f["insight"],
-            f["featureLogic"], f["title"], f["source"], f["valueTheme"], f["userValue"],
+            f["featureLogic"], f["title"], f["source"], f["valueTheme"], f["userValue"] or None,
             f["type"], f["productSubcategory"], f["productFamily"], d.category,
             len(support_reviews), len(c.owners), c.point_owners, len(counter_reviews),
-            len(no_scene_reviews.get((c.theme, c.point, c.direction), set()) - support_reviews),
-            json.dumps(c.scene_note(), ensure_ascii=False),
+            len(no_scene_reviews.get((c.theme, c.direction) if c.scene_card else (c.theme, c.point, c.direction),
+                                     set()) - support_reviews),
+            json.dumps(note, ensure_ascii=False),
             min(dates) if dates else None, max(dates) if dates else None,
-            json.dumps(d.issues, ensure_ascii=False),
+            json.dumps(d.issues, ensure_ascii=False), ident,
         ),
     )
     card_id = (await cur.fetchone())[0]

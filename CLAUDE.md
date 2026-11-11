@@ -4,6 +4,7 @@
 
 ## 依据
 - `docs/PLAN.md` 是唯一依据。设计要变：先改 PLAN.md 并告诉用户，再改代码。
+- 对已开发的平台做改造：先在 `docs/changes/` 单独写方案（要求、做法、验收、要用户拍板的口径），用户审核通过后再把定稿同步进 PLAN.md（版本记录 + 受影响章节，链到方案），然后改代码。
 - `docs/PROGRESS.md` 记录各里程碑做了什么、做了哪些决定、还有哪些遗留问题；每个里程碑结束时更新。
 - 场景卡字段与枚举以场景库为准：https://modelbest-supermate.github.io/cabin-scenario-library/ 。原始字符串含不规则空格，照抄，不要"修正"。
 
@@ -47,6 +48,7 @@
 ## 常用命令（在仓库根目录执行）
 - 后端测试：`uv run pytest -q`
   - 要数据库的测试（端到端流水线、任务队列）默认跳过：起一个临时 Postgres、设 `TEST_DATABASE_URL`（库名必须含 test，会被清空）再跑，命令见 `tests/test_pipeline_db.py` 开头
+- 用车场景判定的回归样例（PLAN §6.4 v4.10）：改了判定提示词（`app/stages/theme_cell.py` 的 SCENE_PROMPT、SCENE_SIGNALS）就要用真实模型重跑：`docker compose -f deploy/compose.yaml --env-file .env exec worker python -m app.scene_eval`（先 build_local 让容器里是新代码），全部对上后把打印的指纹写进 `app/vocab/scene_cases.json` 的 `passed_prompt_sha`；没更新时 `tests/test_scene_rules.py` 报错
 - 前端测试：`npm --prefix web test`（高亮与引文一致性和后端共用 `tests/fixtures/highlight_cases.json`）
 - 前端构建：`npm --prefix web run build`（依赖用 `--registry=https://registry.npmmirror.com` 安装）
 - 飞书标签有增减：标签底表下载成 Excel 后 `uv run python -I app/tags_import.py <xlsx> app/vocab/feishu_tags.json`，提交生成的 JSON

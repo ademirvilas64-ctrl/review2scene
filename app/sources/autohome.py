@@ -176,6 +176,22 @@ class AutohomeClient:
         return html, sections
 
 
+def purpose_names(item: dict[str, Any]) -> list[str] | None:
+    """列表里车主勾选的购车用途（PLAN §5.1 v4.10）：[{"id": 1, "name": "上下班"}, …] → ["上下班", …]。
+
+    2024 年起发表的口碑这一项是空列表（汽车之家不再收集）；接口里没有这个字段时返回 None，不覆盖已存的值。
+    """
+    raw = item.get("purposes")
+    if not isinstance(raw, list):
+        return None
+    names = []
+    for p in raw:
+        name = str(p.get("name") or "").strip() if isinstance(p, dict) else ""
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 # ── 口碑详情 HTML 解析 ─────────────────────────────────────────────────────────
 
 # 页面里标签内的空白并不规整（实测有 `<div  class="kb-conplus">`），正则都按空白宽松匹配。

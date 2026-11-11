@@ -12,7 +12,7 @@ type TestResult = { model: string; endpoint: string; checks: Check[] };
 const ROLE_LABELS: Record<string, string> = {
   extract: "抽取（主力）",
   classify: "分类与去重",
-  theme_cell: "主题与场景单元",
+  theme_cell: "主题与用车场景",
   write_card: "写卡",
   verify: "校验",
 };
@@ -380,7 +380,7 @@ function RolesSection({ roles, models, isAdmin, onRefresh }: { roles: Role[]; mo
   return (
     <Section
       title="角色配置"
-      hint="至少要配「抽取」；其他角色没配时沿用抽取的模型、关闭思考。推荐（PLAN §9.4）：抽取、分类与去重关闭思考；主题与场景单元、写卡、校验开启思考。开思考时思考内容也算在最大 token 里，建议调到 16384。"
+      hint="至少要配「抽取」；其他角色没配时沿用抽取的模型、关闭思考。推荐（PLAN §9.4）：抽取、分类与去重关闭思考；主题与用车场景、写卡、校验开启思考。开思考时思考内容也算在最大 token 里，建议调到 16384。"
     >
       <table className="result-table">
         <thead><tr><th>角色</th><th>主模型</th><th>备用模型</th><th>思考</th><th>最大 token</th><th>温度</th>{isAdmin && <th />}</tr></thead>

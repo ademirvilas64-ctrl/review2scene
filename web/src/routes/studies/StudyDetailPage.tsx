@@ -48,7 +48,7 @@ const STAGE_CLASS: Record<string, string> = { 等待: "wait", 进行中: "run", 
 const STAGES: { label: string; types: string[] }[] = [
   { label: "抓取口碑", types: ["fetch_list", "fetch_detail"] },
   { label: "抽取体验", types: ["extract"] },
-  { label: "主题与场景单元", types: ["theme_cell"] },
+  { label: "主题与用车场景", types: ["theme_cell"] },
   { label: "要点归并", types: ["points"] },
   { label: "写卡", types: ["write_card"] },
   { label: "与场景库比对", types: ["relate"] },
@@ -256,7 +256,15 @@ export default function StudyDetailPage() {
             {p.notes.theme_cell && (
               <p className="meta">
                 抽到 {p.notes.theme_cell.experiences} 条体验、{p.notes.theme_cell.themes} 个主题；
-                {p.notes.theme_cell.with_scene} 条说明了场景，{p.notes.theme_cell.no_scene} 条没说明（照样参与出卡）。
+                {p.notes.theme_cell.specific !== undefined
+                  ? `${p.notes.theme_cell.specific} 条归到具体用车场景（其中 ${p.notes.theme_cell.by_purpose ?? 0} 条参考了购车用途），` +
+                    `${p.notes.theme_cell.general ?? 0} 条属于补能、停车等特殊情形，${p.notes.theme_cell.no_scene} 条没说明场景（归通用，照样参与出卡）。`
+                  : `${p.notes.theme_cell.with_scene} 条说明了场景，${p.notes.theme_cell.no_scene} 条没说明（照样参与出卡）。`}
+              </p>
+            )}
+            {(p.notes.theme_cell?.basis_rejected ?? 0) > 0 && (
+              <p className="meta">
+                {p.notes.theme_cell?.basis_rejected} 条体验模型归了具体场景，但依据在原文里找不到，按没说明场景处理。
               </p>
             )}
             {p.notes.points && (
@@ -270,14 +278,20 @@ export default function StudyDetailPage() {
             )}
             {p.notes.write_card?.threshold !== undefined && (
               <p className="meta">
-                {p.notes.write_card.points} 个要点达到门槛，出卡 {p.notes.write_card.written} 张，
-                其中场景未说明 {p.notes.write_card.no_scene ?? 0} 张。
+                {p.notes.write_card.scene_threshold !== undefined
+                  ? `场景卡 ${p.notes.write_card.scene_cards ?? 0} 张达到门槛（至少 ${p.notes.write_card.scene_threshold} 位车主），` +
+                    `通用卡 ${p.notes.write_card.points} 个要点达到门槛；出卡 ${p.notes.write_card.written} 张，` +
+                    `其中场景卡 ${p.notes.write_card.scene_written ?? 0} 张、通用卡 ${p.notes.write_card.general ?? 0} 张。`
+                  : `${p.notes.write_card.points} 个要点达到门槛，出卡 ${p.notes.write_card.written} 张，` +
+                    (p.notes.write_card.general !== undefined
+                      ? `其中通用卡 ${p.notes.write_card.general} 张（${p.notes.write_card.no_scene ?? 0} 张车主大多没说明场景）。`
+                      : `其中场景未说明 ${p.notes.write_card.no_scene ?? 0} 张。`)}
               </p>
             )}
             {p.notes.write_card?.warning && <p className="warn-line">{p.notes.write_card.warning}</p>}
             {(p.notes.theme_cell?.scene_skipped ?? 0) > 0 && (
               <p className="warn-line">
-                另有 {p.notes.theme_cell?.scene_skipped} 条体验因模型输出不合规，没能判定场景（不是口碑里看不出场景）。
+                另有 {p.notes.theme_cell?.scene_skipped} 条体验因模型输出不合规，没能判定用车场景（不是口碑里看不出场景）。
               </p>
             )}
             {(p.notes.theme_cell?.theme_fallback ?? 0) > 0 && (

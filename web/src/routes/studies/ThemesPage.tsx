@@ -2,13 +2,13 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { useThemeDetail, useThemes } from "../../api/queries";
-import type { ThemePoint, ThemeRow } from "../../api/types";
+import type { NeedRow, ThemePoint, ThemeRow } from "../../api/types";
 import StudyTabs from "../../components/StudyTabs";
 
 /**
  * 主题总览（PLAN §7.8）：车主最常聊什么、哪里骂得最多、哪些出了卡。
- * 一行一个主题，可按大类筛选、按提及车主或负向车主排序；展开一个主题看它的要点、代表原话、场景分布和对应的卡。
- * 大类和排序写进链接。
+ * 上方按需求类别（价值主题）汇总卡片（v4.10）；下面一行一个主题，可按大类筛选、按提及车主或负向车主排序；
+ * 展开一个主题看它的要点、代表原话、场景分布和对应的卡。大类和排序写进链接。
  */
 type Sort = "owners" | "neg";
 
@@ -47,7 +47,10 @@ function PointRow({ studyId, theme, p, threshold }: { studyId: number; theme: st
               <li key={c.no}>
                 <span className={`polarity-dot ${c.direction === "负向" ? "neg" : "pos"}`} aria-hidden="true" />
                 <Link to={`/studies/${studyId}/cards/${encodeURIComponent(c.no)}`}>{c.short} {c.title}</Link>
-                <span className="meta"> · {c.scene} · {c.owners} 位</span>
+                <span className="meta">
+                  {" "}· {c.scene}
+                  {c.scene_card ? ` · 场景卡，本要点 ${c.point_owners ?? 0} 位 / 全卡 ${c.owners} 位` : ` · ${c.owners} 位`}
+                </span>
               </li>
             ))}
           </ul>
@@ -68,7 +71,7 @@ function ThemeDetailPanel({ studyId, theme }: { studyId: number; theme: string }
   return (
     <div className="theme-detail">
       <div className="row theme-detail-links">
-        <Link to={`/studies/${studyId}/cards?${new URLSearchParams({ theme })}`}>看这个主题的卡 →</Link>
+        <Link to={`/studies/${studyId}/cards?${new URLSearchParams({ theme, group: "theme" })}`}>看这个主题的卡 →</Link>
         <Link to={`/studies/${studyId}?${new URLSearchParams({ theme })}#experiences`}>看这个主题的全部体验原文 →</Link>
         <span className="meta">
           车主数达到 {data.threshold} 位的要点出卡（数字加粗）；没达到的也列在这里
@@ -109,6 +112,49 @@ function ThemeDetailPanel({ studyId, theme }: { studyId: number; theme: string }
         {sceneOwners === 0 && <span className="meta">车主都没有交代具体场景</span>}
       </div>
     </div>
+  );
+}
+
+/** 按需求类别（价值主题）汇总的卡：每类几张（正向 / 负向）、覆盖几位车主、主要来自哪些主题；点"看卡"只看这类卡。 */
+function NeedsTable({ studyId, needs }: { studyId: number; needs: NeedRow[] }) {
+  if (!needs.length) return null;
+  return (
+    <section className="needs">
+      <h2 className="needs-title">
+        按需求类别 <span className="meta">价值主题，每张卡一个；覆盖车主按支撑口碑去重</span>
+      </h2>
+      <table className="result-table needs-table">
+        <thead>
+          <tr>
+            <th>需求类别</th>
+            <th className="num">卡数</th>
+            <th className="num">正向</th>
+            <th className="num">负向</th>
+            <th>覆盖车主</th>
+            <th>主要来自</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {needs.map((n) => (
+            <tr key={n.value_theme}>
+              <td>{n.value_theme}</td>
+              <td className="num">{n.cards}</td>
+              <td className="num pos">{n.pos_cards}</td>
+              <td className="num neg">{n.neg_cards}</td>
+              <td className="share-cell">
+                <ShareBar value={n.share} />
+                <span>{n.owners}</span> <span className="meta">{pct(n.share)}</span>
+              </td>
+              <td className="meta">{n.themes.map((x) => `${x.theme} ${x.cards}`).join(" · ")}</td>
+              <td>
+                <Link to={`/studies/${studyId}/cards?${new URLSearchParams({ need: n.value_theme })}`}>看卡 →</Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }
 
@@ -182,6 +228,7 @@ export default function ThemesPage() {
 
       {data && data.themes.length > 0 && (
         <>
+          <NeedsTable studyId={studyId} needs={data.needs ?? []} />
           <div className="toolbar">
             <div className="chip-row" role="group" aria-label="大类">
               <span className="chip-label">大类</span>
@@ -240,7 +287,7 @@ export default function ThemesPage() {
                       <td className="num">{t.passing_points} / {t.points}</td>
                       <td className="num">
                         {t.cards > 0 ? (
-                          <Link to={`/studies/${studyId}/cards?${new URLSearchParams({ theme: t.theme })}`}>{t.cards}</Link>
+                          <Link to={`/studies/${studyId}/cards?${new URLSearchParams({ theme: t.theme, group: "theme" })}`}>{t.cards}</Link>
                         ) : (
                           <span className="muted">0</span>
                         )}

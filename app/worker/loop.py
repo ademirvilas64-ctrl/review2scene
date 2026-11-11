@@ -1,4 +1,4 @@
-"""Worker 主循环：汽车之家采集 → 体验抽取 → 主题与场景单元 → 要点归并 → 写卡 → 与场景库比对。
+"""Worker 主循环：汽车之家采集 → 体验抽取 → 主题与用车场景 → 要点归并 → 写卡 → 与场景库比对。
 
 - 任务队列是 Postgres 任务表；领任务用一条 UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)，
   多个 worker 实例同时领也不会领到同一个。
@@ -8,7 +8,8 @@
   本进程自己正在跑的任务不放：电脑休眠后容器时钟会跳一大截，醒来时连自己的心跳都显得过期，
   不排除的话同一个任务会跑两份（第二份在"与场景库比对"之后写完，会把比对结果冲掉）。
 - 汽车之家风控、模型熔断、模型未配置：任务延后重试，不消耗重试次数（PLAN §8："暂停而不是放弃"），
-  原因写到研究的 error_summary，进度页能看到。
+  原因写到研究的 error_summary，进度页能看到。研究的任务做完一个就清掉；模型相关的暂停提示另外在重新接手的任务里
+  第一次调模型成功时就清（写卡这种长任务要跑二三十分钟，等它做完的话，模型服务早恢复了页面还写着"暂停"）。
 - 一个研究的抓取和抽取都停下后，依次推进 theme_cell → points → write_card → relate，最后更新研究状态。
 """
 
@@ -25,11 +26,11 @@ from datetime import datetime
 import psycopg
 
 from app.db import aconnect
-from app.llm.client import BreakerOpen, LlmConfigError
+from app.llm.client import BreakerOpen, LlmConfigError, on_success as llm_on_success
 from app.llm.config import load as load_settings, param_int
 from app.llm.roles import RoleNotConfigured
 from app.scope import load_scope
-from app.sources.autohome import AutohomeBlocked, AutohomeClient
+from app.sources.autohome import AutohomeBlocked, AutohomeClient, purpose_names
 from app.stages.cards import run_write_cards
 from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION, extract_review
 from app.stages.points import run_points
@@ -46,6 +47,11 @@ REAP_EVERY = 30
 HEARTBEAT_EVERY = 10
 WORKER_ID = socket.gethostname()
 _RUNNING: set[int] = set()  # 本进程正在跑的任务 id
+
+# 模型相关的暂停提示：模型服务连续出错（熔断）、Key / 地址不对、角色没配。RoleNotConfigured 的文字以"未配置「…」角色"开头
+BREAKER_NOTICE = "模型服务连续出错，暂停 1 分钟后自动继续"
+MODEL_NOTICE_PREFIXES = ("模型服务", "未配置「")
+_BACKGROUND: set[asyncio.Task] = set()  # 清提示的后台协程，留着引用免得被回收
 
 FETCH_TYPES = ("fetch_list", "fetch_detail")
 MODEL_TYPES = ("extract", "theme_cell", "points", "write_card", "relate")
@@ -142,6 +148,46 @@ async def _defer(conn: psycopg.AsyncConnection, task: dict, seconds: int, error:
     )
 
 
+def config_notice(exc: Exception) -> str:
+    return f"模型服务拒绝了请求（{str(exc)[:120]}），请到设置页检查后会自动继续"
+
+
+def role_notice(exc: Exception) -> str:
+    return f"{exc}（填好后会自动继续）"
+
+
+def is_model_notice(summary: str | None) -> bool:
+    return bool(summary) and summary.startswith(MODEL_NOTICE_PREFIXES)
+
+
+async def _clear_notice(study_id: int, notice: str) -> None:
+    """只清这一条：期间又换成了别的提示（比如汽车之家暂停）就不动。"""
+    try:
+        async with await aconnect() as conn:
+            await conn.execute(
+                "UPDATE studies SET error_summary=NULL WHERE id=%s AND error_summary=%s", (study_id, notice),
+            )
+        logger.info("研究 %d 的模型调用恢复了，清掉暂停提示", study_id)
+    except Exception as exc:
+        logger.warning("清暂停提示失败（任务做完时会再清）：%s", exc)
+
+
+def _clear_on_first_success(study_id: int, notice: str):
+    """给 llm_on_success 用的回调：这个任务里第一次调模型成功时清掉研究上的模型暂停提示，之后不再动。"""
+    fired = False
+
+    def callback() -> None:
+        nonlocal fired
+        if fired:
+            return
+        fired = True
+        job = asyncio.get_running_loop().create_task(_clear_notice(study_id, notice))
+        _BACKGROUND.add(job)
+        job.add_done_callback(_BACKGROUND.discard)
+
+    return callback
+
+
 async def _advance(conn: psycopg.AsyncConnection, study_id: int) -> None:
     """研究的任务都停下后推进下一阶段；全部阶段结束后更新研究状态。"""
     cur = await conn.execute(
@@ -228,13 +274,15 @@ async def _handle_fetch_list(conn: psycopg.AsyncConnection, task: dict, settings
         show_id = item.get("showId") or item.get("show_id") or ""
         if not show_id:
             continue
+        purposes = purpose_names(item)
         cur = await conn.execute(
             """
             INSERT INTO reviews
               (autohome_id, series_id, show_id, spec_name, syear, post_time, username, author_id, is_auth,
-               distance, buy_price, bought_date, ownership_period, score_list, helpful_count, view_count)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (show_id) DO UPDATE SET author_id = coalesce(reviews.author_id, EXCLUDED.author_id)
+               distance, buy_price, bought_date, ownership_period, score_list, helpful_count, view_count, purposes)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT (show_id) DO UPDATE SET author_id = coalesce(reviews.author_id, EXCLUDED.author_id),
+                                                purposes = coalesce(EXCLUDED.purposes, reviews.purposes)
             RETURNING id, raw_html IS NOT NULL, post_time
             """,
             (
@@ -244,6 +292,7 @@ async def _handle_fetch_list(conn: psycopg.AsyncConnection, task: dict, settings
                 item.get("distance"), item.get("buyprice"), item.get("boughtDate"), item.get("carOwnershipPeriod"),
                 json.dumps(item.get("scoreList"), ensure_ascii=False) if item.get("scoreList") else None,
                 item.get("helpfulcount"), item.get("viewcount"),
+                json.dumps(purposes, ensure_ascii=False) if purposes is not None else None,
             ),
         )
         review_id, has_html, post_time = await cur.fetchone()
@@ -363,6 +412,12 @@ async def _run_task(task: dict) -> None:
         if not handler:
             await _mark_failed(conn, task["id"], MAX_ATTEMPTS, f"未知任务类型：{task['task_type']}")
             return
+        # 研究上挂着模型暂停提示（多半是这个任务自己上次被延后时写的）：这次只要调模型成功一次就清掉。
+        # 每个任务在自己的协程上下文里跑，设的回调只管这个任务（和它 gather 出去的子协程），跑完随任务一起丢掉
+        cur = await conn.execute("SELECT error_summary FROM studies WHERE id=%s", (task["study_id"],))
+        row = await cur.fetchone()
+        if row and is_model_notice(row[0]):
+            llm_on_success.set(_clear_on_first_success(task["study_id"], row[0]))
         try:
             await handler(conn, task, settings)
             await _mark_done(conn, task["id"])
@@ -375,13 +430,12 @@ async def _run_task(task: dict) -> None:
             logger.warning("汽车之家风控拦截：%s，任务 %d 延后 120 秒重试", msg, task["id"])
             await _defer(conn, task, 120, msg, f"汽车之家采集暂停：{msg}")
         except BreakerOpen as exc:
-            await _defer(conn, task, 60, str(exc)[:500], "模型服务连续出错，暂停 1 分钟后自动继续")
+            await _defer(conn, task, 60, str(exc)[:500], BREAKER_NOTICE)
         except RoleNotConfigured as exc:
-            await _defer(conn, task, 60, str(exc)[:500], f"{exc}（填好后会自动继续）")
+            await _defer(conn, task, 60, str(exc)[:500], role_notice(exc))
         except LlmConfigError as exc:
             # Key、地址、模型名不对时重试没用：不耗重试次数，等管理员改好设置自动继续
-            await _defer(conn, task, 60, str(exc)[:500],
-                         f"模型服务拒绝了请求（{str(exc)[:120]}），请到设置页检查后会自动继续")
+            await _defer(conn, task, 60, str(exc)[:500], config_notice(exc))
         except Exception as exc:
             attempts = (task.get("attempts") or 0) + 1
             msg = f"{type(exc).__name__}: {exc}"[:500]

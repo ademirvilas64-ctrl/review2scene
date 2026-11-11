@@ -8,6 +8,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.api.cards import router as cards_router
 from app.api.health import router as health_router
+from app.api.marks import router as marks_router
+from app.api.merged import router as merged_router
 from app.api.reviews import router as reviews_router
 from app.api.settings import router as settings_router
 from app.api.studies import router as studies_router
@@ -26,6 +28,8 @@ app.include_router(studies_router, prefix="/api/studies")
 app.include_router(themes_router, prefix="/api/studies")  # 主题总览
 app.include_router(cards_router, prefix="/api/cards")
 app.include_router(reviews_router, prefix="/api/reviews")
+app.include_router(marks_router, prefix="/api/marks")    # 卡片标记、入库候选
+app.include_router(merged_router, prefix="/api/merged")  # 多研究合并查看
 app.include_router(probe_router, prefix="/api/probe")  # M0 平台验证用，M0 结束后删除
 
 _SECURITY_HEADERS = {

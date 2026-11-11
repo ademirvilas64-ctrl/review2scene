@@ -58,3 +58,52 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   }
   return data as T;
 }
+
+function attachmentName(disposition: string | null): string | null {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition ?? "");
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      // 解不出来就用下面的英文名
+    }
+  }
+  return /filename="([^"]+)"/i.exec(disposition ?? "")?.[1] ?? null;
+}
+
+/** 下载后端生成的文件。带 body 时用 POST（导出条件放不进网址的场合），返回文件名。 */
+export async function download(path: string, body?: unknown): Promise<string> {
+  const resp = await fetch(
+    path,
+    body === undefined
+      ? {}
+      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+  );
+  if (!resp.ok) {
+    const text = await resp.text();
+    let detail: unknown = text;
+    try {
+      const data: unknown = JSON.parse(text);
+      detail = data && typeof data === "object" && "detail" in data ? (data as { detail: unknown }).detail : data;
+    } catch {
+      // 不是 JSON 就原样显示
+    }
+    throw new ApiError(resp.status, `${resp.status} ${describe(detail) || resp.statusText}`);
+  }
+  const name = attachmentName(resp.headers.get("Content-Disposition")) ?? "export";
+  const url = URL.createObjectURL(await resp.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
+/** 给人看的出错信息：去掉前面的状态码。 */
+export function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^\d{3} /, "");
+}

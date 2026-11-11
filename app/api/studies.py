@@ -19,9 +19,10 @@ from app.export import (
     append_headers, append_rows, card_row, load_cards, main_headers, split_cards, stories_json, to_csv, to_xlsx,
 )
 from app.llm.config import load as load_settings, param_int
+from app.scenes import basis_label, group_scene, no_scene
 from app.scope import DEFAULT_YEARS, YEAR_CHOICES, load_scope, range_label, since_for
 from app.stages.coverage import coverage
-from app.taxonomy import domain_of, scene_label
+from app.taxonomy import domain_of, feishu_tags, scene_label, scene_order
 
 router = APIRouter()
 BEIJING = timezone(timedelta(hours=8))
@@ -30,7 +31,7 @@ TASK_LABELS = {
     "fetch_list": "翻页抓口碑列表",
     "fetch_detail": "抓口碑详情",
     "extract": "抽取体验",
-    "theme_cell": "主题与场景单元",
+    "theme_cell": "主题与用车场景",
     "points": "要点归并",
     "write_card": "写卡",
     "relate": "与场景库比对",
@@ -256,6 +257,104 @@ def _first_paragraph(story: str | None) -> str:
     return body[0] if body else ""
 
 
+async def load_card_list(conn, study_ids: list[int]) -> tuple[list[dict[str, Any]], dict[str, Any], Counter]:
+    """几个研究的卡面条目（单个研究和合并查看共用），按研究、卡号排。
+
+    另外返回按主题分组时的标题行（大类、提及车主数，主题总览同口径；几个研究里同名的主题并成一个、
+    车主数相加）和来源分段的引文条数。"""
+    cur = await conn.execute(
+        """
+        SELECT c.id, c.card_no, c.short_no, c.polarity, c.direction, c.theme, c.point, c.title, c.card_type,
+               c.product_subcategory, c.category, c.positioning, c.main_scene, c.sub_scene, c.stage, c.value_theme,
+               c.user_value, c.story, c.insight, c.review_count, c.owner_count, c.counter_count, c.relation,
+               c.relation_refs, c.issues, c.point_owner_count, c.scene_note, c.study_id, st.short_id
+        FROM cards c JOIN studies st ON st.id = c.study_id
+        WHERE c.study_id = ANY(%s) ORDER BY c.study_id, c.short_no
+        """,
+        (study_ids,),
+    )
+    rows = await cur.fetchall()
+    cur = await conn.execute(
+        """
+        SELECT e.theme, coalesce(t.category, '其他'),
+               count(DISTINCT coalesce(r.author_id, r.username, 'review:' || r.id))
+        FROM experiences e JOIN reviews r ON r.id = e.review_id
+        LEFT JOIN study_themes t ON t.study_id = e.study_id AND t.theme = e.theme
+        WHERE e.study_id = ANY(%s)
+          AND EXISTS (SELECT 1 FROM cards c WHERE c.study_id = e.study_id AND c.theme = e.theme)
+        GROUP BY e.study_id, 1, 2 ORDER BY e.study_id
+        """,
+        (study_ids,),
+    )
+    themes: dict[str, dict[str, Any]] = {}
+    for theme, cat, owners in await cur.fetchall():
+        if theme in themes:
+            themes[theme]["owners"] += owners
+        else:
+            themes[theme] = {"category": cat, "owners": owners}
+    cur = await conn.execute(
+        "SELECT cv.card_id, cv.series_id, s.name, cv.review_count FROM card_vehicles cv "
+        "JOIN series s ON s.id = cv.series_id JOIN cards c ON c.id = cv.card_id "
+        "WHERE c.study_id = ANY(%s) ORDER BY cv.review_count DESC, s.name",
+        (study_ids,),
+    )
+    vehicles: dict[int, list[dict[str, Any]]] = {}
+    for card_id, sid, name, reviews in await cur.fetchall():
+        vehicles.setdefault(card_id, []).append({"series_id": sid, "name": name, "reviews": reviews})
+    cur = await conn.execute(
+        """
+        SELECT rs.name, count(*) FROM card_evidence ce
+        JOIN cards c ON c.id = ce.card_id
+        JOIN experience_nodes en ON en.id = ce.experience_node_id
+        JOIN review_sections rs ON rs.review_id = ce.review_id AND rs.seq = en.section_seq
+        WHERE c.study_id = ANY(%s) AND ce.kind='support'
+        GROUP BY rs.name
+        """,
+        (study_ids,),
+    )
+    sections = Counter({name: n for name, n in await cur.fetchall()})
+
+    items = []
+    for r in rows:
+        note = r[26] or {}
+        basis = note.get("basis") or []
+        scene = group_scene(r[12])  # v4.10 前"场景未说明"的卡（场景为空）归通用组
+        items.append({
+            "id": r[0], "no": r[1], "short_no": r[2], "short": short_label(r[2]), "polarity": r[3],
+            "direction": r[4], "theme": r[5], "point": r[6], "point_owners": r[25], "title": r[7], "type": r[8],
+            "product_subcategory": r[9], "category": r[10], "positioning": r[11], "domain": domain_of(scene),
+            "scene": scene, "no_scene": no_scene(r[12], note, r[20]),
+            "scene_basis": basis_label(basis[0]) if basis else None,
+            # 场景卡（v4.11）包含的要点，车主多的在前
+            "points": note.get("points") or None,
+            "main_scene": r[12], "main_scene_label": scene_label(r[12]), "sub_scene": r[13], "stage": r[14],
+            "value_theme": r[15], "user_value": r[16], "story_preview": _first_paragraph(r[17]), "insight": r[18],
+            "review_count": r[19], "owner_count": r[20], "counter_count": r[21], "relation": r[22],
+            "relation_refs": r[23], "issue_count": len(r[24] or []), "vehicles": vehicles.get(r[0], []),
+            "study_id": r[27], "study_short": r[28],
+        })
+    return items, themes, sections
+
+
+async def card_list_payload(items: list[dict[str, Any]], themes: dict[str, Any], sections: Counter) -> dict[str, Any]:
+    """卡片列表接口里和「哪几个研究」无关的部分。"""
+    vehicle_options: Counter[tuple[int, str]] = Counter()
+    for item in items:
+        for v in item["vehicles"]:
+            vehicle_options[(v["series_id"], v["name"])] += 1
+    settings = await load_settings()
+    return {
+        "total": len(items),
+        "items": items,
+        "themes": themes,
+        "visible_points": max(1, param_int(settings.params, "theme_visible_points", 10)),
+        # 按场景分组的顺序：工作、家庭、个人在前，通用最后（PLAN §7.3 v4.10）
+        "scene_order": scene_order(list(feishu_tags()["main_scenes"])),
+        "vehicles": [{"series_id": sid, "name": name, "cards": n} for (sid, name), n in vehicle_options.most_common()],
+        "coverage": coverage(items, sections),
+    }
+
+
 @router.get("/{study_id}/cards")
 async def study_cards(
     study_id: int,
@@ -270,69 +369,7 @@ async def study_cards(
         study = await cur.fetchone()
         if not study:
             raise HTTPException(404, "研究不存在")
-        cur = await conn.execute(
-            """
-            SELECT id, card_no, short_no, polarity, direction, theme, point, title, card_type,
-                   product_subcategory, category, positioning, main_scene, sub_scene, stage, value_theme,
-                   user_value, story, insight, review_count, owner_count, counter_count, relation,
-                   relation_refs, issues, point_owner_count
-            FROM cards WHERE study_id=%s ORDER BY short_no
-            """,
-            (study_id,),
-        )
-        rows = await cur.fetchall()
-        # 按主题分组时的标题行：大类、提及车主数（主题总览同口径）
-        cur = await conn.execute(
-            """
-            SELECT e.theme, coalesce(t.category, '其他'),
-                   count(DISTINCT coalesce(r.author_id, r.username, 'review:' || r.id))
-            FROM experiences e JOIN reviews r ON r.id = e.review_id
-            LEFT JOIN study_themes t ON t.study_id = e.study_id AND t.theme = e.theme
-            WHERE e.study_id = %s AND e.theme IN (SELECT theme FROM cards WHERE study_id = %s)
-            GROUP BY 1, 2
-            """,
-            (study_id, study_id),
-        )
-        themes = {theme: {"category": cat, "owners": owners} for theme, cat, owners in await cur.fetchall()}
-        cur = await conn.execute(
-            "SELECT cv.card_id, cv.series_id, s.name, cv.review_count FROM card_vehicles cv "
-            "JOIN series s ON s.id = cv.series_id JOIN cards c ON c.id = cv.card_id "
-            "WHERE c.study_id=%s ORDER BY cv.review_count DESC, s.name",
-            (study_id,),
-        )
-        vehicles: dict[int, list[dict[str, Any]]] = {}
-        for card_id, sid, name, reviews in await cur.fetchall():
-            vehicles.setdefault(card_id, []).append({"series_id": sid, "name": name, "reviews": reviews})
-        cur = await conn.execute(
-            """
-            SELECT rs.name, count(*) FROM card_evidence ce
-            JOIN cards c ON c.id = ce.card_id
-            JOIN experience_nodes en ON en.id = ce.experience_node_id
-            JOIN review_sections rs ON rs.review_id = ce.review_id AND rs.seq = en.section_seq
-            WHERE c.study_id=%s AND ce.kind='support'
-            GROUP BY rs.name
-            """,
-            (study_id,),
-        )
-        sections = Counter({name: n for name, n in await cur.fetchall()})
-
-    all_items = []
-    for r in rows:
-        all_items.append({
-            "id": r[0], "no": r[1], "short_no": r[2], "short": short_label(r[2]), "polarity": r[3],
-            "direction": r[4], "theme": r[5], "point": r[6], "point_owners": r[25], "title": r[7], "type": r[8],
-            "product_subcategory": r[9], "category": r[10], "positioning": r[11], "domain": domain_of(r[12]),
-            "no_scene": r[12] is None,
-            "main_scene": r[12], "main_scene_label": scene_label(r[12]), "sub_scene": r[13], "stage": r[14],
-            "value_theme": r[15], "user_value": r[16], "story_preview": _first_paragraph(r[17]), "insight": r[18],
-            "review_count": r[19], "owner_count": r[20], "counter_count": r[21], "relation": r[22],
-            "relation_refs": r[23], "issue_count": len(r[24] or []), "vehicles": vehicles.get(r[0], []),
-        })
-
-    vehicle_options: Counter[tuple[int, str]] = Counter()
-    for item in all_items:
-        for v in item["vehicles"]:
-            vehicle_options[(v["series_id"], v["name"])] += 1
+        all_items, themes, sections = await load_card_list(conn, [study_id])
 
     def keep(item: dict[str, Any]) -> bool:
         if polarity and item["polarity"] != polarity and item["direction"] != polarity:
@@ -343,25 +380,36 @@ async def study_cards(
             return False
         return True
 
-    settings = await load_settings()
-    return {
-        "study": {"id": study[0], "short_id": study[1], "status": study[2]},
-        "total": len(all_items),
-        "items": [i for i in all_items if keep(i)],
-        "themes": themes,
-        "visible_points": max(1, param_int(settings.params, "theme_visible_points", 10)),
-        "vehicles": [{"series_id": sid, "name": name, "cards": n} for (sid, name), n in vehicle_options.most_common()],
-        "coverage": coverage(all_items, sections),
-        "notes": study[3] or {},
-    }
+    payload = await card_list_payload(all_items, themes, sections)
+    payload["items"] = [i for i in all_items if keep(i)]
+    return {"study": {"id": study[0], "short_id": study[1], "status": study[2]}, **payload, "notes": study[3] or {}}
 
 
 # ── 勾选导出（PLAN §7.7、§11） ────────────────────────────────────────────────
+
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
 
 def _attachment(data: bytes, filename: str, media_type: str) -> Response:
     ascii_name = "export" + filename[filename.rfind("."):]
     disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
     return Response(content=data, media_type=media_type, headers={"Content-Disposition": disposition})
+
+
+def export_response(selected: list[dict[str, Any]], format: str, kind: str, nickname: bool, stem: str) -> Response:
+    """勾选导出的文件（单个研究和合并查看共用）：补证据卡不进主表，单独成追加证据清单。"""
+    if not selected:
+        raise HTTPException(400, "没有可导出的场景卡")
+    new_cards, evidence_cards = split_cards(selected)
+    if format == "json":
+        return _attachment(stories_json(new_cards, nickname), f"{stem}_stories.json", "application/json")
+    main = (main_headers(nickname), [card_row(c, nickname) for c in new_cards])
+    extra = (append_headers(nickname), [r for c in evidence_cards for r in append_rows(c, nickname)])
+    if format == "csv":
+        headers, rows = main if kind == "cards" else extra
+        name = f"{stem}{'' if kind == 'cards' else '_追加证据清单'}.csv"
+        return _attachment(to_csv(headers, rows), name, "text/csv; charset=utf-8")
+    return _attachment(to_xlsx([("场景卡", *main), ("追加证据清单", *extra)]), f"{stem}.xlsx", XLSX_TYPE)
 
 
 @router.get("/{study_id}/export")
@@ -379,18 +427,4 @@ async def export_cards(
         if not row:
             raise HTTPException(404, "研究不存在")
         selected = await load_cards(conn, study_id, ids or None)
-    if not selected:
-        raise HTTPException(400, "没有可导出的场景卡")
-    new_cards, evidence_cards = split_cards(selected)
-    stem = f"口碑场景卡_{row[0]}"
-
-    if format == "json":
-        return _attachment(stories_json(new_cards, nickname), f"{stem}_stories.json", "application/json")
-    main = (main_headers(nickname), [card_row(c, nickname) for c in new_cards])
-    extra = (append_headers(nickname), [r for c in evidence_cards for r in append_rows(c, nickname)])
-    if format == "csv":
-        headers, rows = main if kind == "cards" else extra
-        name = f"{stem}{'' if kind == 'cards' else '_追加证据清单'}.csv"
-        return _attachment(to_csv(headers, rows), name, "text/csv; charset=utf-8")
-    data = to_xlsx([("场景卡", *main), ("追加证据清单", *extra)])
-    return _attachment(data, f"{stem}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    return export_response(selected, format, kind, nickname, f"口碑场景卡_{row[0]}")
