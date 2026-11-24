@@ -89,6 +89,32 @@ h2 {
   border-bottom-color: var(--color-nav-active);
 }
 
+/* 窄屏（v4.14 走查）：品牌名、导航项不换行；放不下时先藏品牌名，导航可以横向滑动，不再挤成竖排压到页面上 */
+.brand-name,
+.nav a {
+  white-space: nowrap;
+}
+
+.brand {
+  flex: none;
+}
+
+@media (max-width: 900px) {
+  .topbar-inner {
+    gap: 16px;
+    padding: 0 16px;
+  }
+  .brand-name,
+  .brand-divider {
+    display: none;
+  }
+  .nav {
+    gap: 18px;
+    overflow-x: auto;
+    min-width: 0;
+  }
+}
+
 /* 内容区 */
 .page {
   max-width: var(--content-width);
@@ -281,6 +307,63 @@ button:disabled {
 
 .highlight-row td {
   background: var(--tag-blue-bg);
+}
+
+/* 车型搜索、研究记录搜索（v4.14） */
+.picked-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.picked-row .chip,
+.empty-search .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.empty-search {
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--tag-gray-bg);
+  border-radius: var(--radius-image);
+  font-size: var(--fs-small);
+}
+
+.empty-search p {
+  margin: 0;
+}
+
+.empty-search ul {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+  color: var(--color-label);
+}
+
+.result-table.stale {
+  opacity: 0.6;
+}
+
+.vehicle-studied {
+  margin-left: 6px;
+}
+
+.vehicle-reason {
+  margin-left: 8px;
+}
+
+.list-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+
+.list-search input {
+  max-width: 320px;
 }
 
 .qr {

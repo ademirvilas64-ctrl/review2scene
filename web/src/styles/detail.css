@@ -312,3 +312,274 @@
 .side-text {
   margin: 4px 0 0;
 }
+
+/* ── v4.14 信息层级：概要条、用户故事折叠、用户原声、可收起的区块 ─────────────── */
+
+.summary-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1.6fr);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-image);
+  margin-top: 6px;
+}
+
+.sb-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 14px;
+  border-left: 1px solid var(--color-line);
+  min-width: 0;
+}
+
+.sb-cell:first-child {
+  border-left: none;
+}
+
+.sb-label {
+  font-size: var(--fs-tag);
+  color: var(--color-label);
+}
+
+.sb-value {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.sb-sub {
+  font-size: var(--fs-tag);
+  text-align: left;
+}
+
+.sb-counter {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sb-all {
+  margin-top: 4px;
+  font-size: var(--fs-small);
+}
+
+.detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.issues-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--color-negative);
+}
+
+.issues-toggle .flip {
+  transform: rotate(180deg);
+}
+
+.detail-issues {
+  margin: 0;
+}
+
+/* 场景依据：从概要条点过来时闪一下 */
+.flash {
+  animation: r2s-flash 1.6s ease-out;
+}
+
+@keyframes r2s-flash {
+  0%,
+  40% {
+    box-shadow: 0 0 0 2px var(--color-brand);
+    background: var(--tag-blue-bg);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+/* 用户故事默认 4 行（每行 22px），放不下的出「展开全文」 */
+.story-para p {
+  line-height: 22px;
+}
+
+.story-body {
+  position: relative;
+}
+
+.story-body.clamped {
+  max-height: calc(4 * 22px + 8px);
+  overflow: hidden;
+}
+
+.story-body.clamped.overflowing::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 22px;
+  background: linear-gradient(rgba(255, 255, 255, 0), #fff);
+  pointer-events: none;
+}
+
+.story-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 0 6px;
+}
+
+/* 用户原声 */
+.voices {
+  border-top: 1px solid var(--color-line);
+  padding: 12px 0;
+}
+
+.voices h3 {
+  margin-bottom: 8px;
+}
+
+.voice {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: var(--fs-small);
+}
+
+.voice-kind {
+  display: inline-block;
+  font-size: var(--fs-meta);
+  border-radius: var(--radius-tag-gray);
+  padding: 1px 6px;
+  height: fit-content;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.voice-kind.support {
+  color: var(--dir-line);
+  background: var(--tag-blue-bg);
+}
+
+.dir-neg .voice-kind.support {
+  background: #fbf3f4;
+}
+
+.voice-kind.counter {
+  color: var(--color-text-secondary);
+  background: var(--tag-gray-bg);
+  border: 1px dashed var(--color-line);
+}
+
+.voice-text {
+  margin: 0;
+  line-height: 22px;
+}
+
+.voice-meta {
+  margin: 2px 0 0;
+}
+
+.voice-open {
+  margin-left: 10px;
+}
+
+.voice-none {
+  margin: 0 0 8px 48px;
+}
+
+.voice-legend {
+  margin: 4px 0 8px;
+}
+
+.voice-legend .voice-kind {
+  margin: 0 4px 0 0;
+}
+
+.voice-legend .voice-kind.counter {
+  margin-left: 10px;
+}
+
+.voice-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-actions .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 可收起的区块：产品方案、背景信息、导出 */
+.card-fields .fold {
+  border-top: 1px solid var(--color-line);
+  padding: 10px 0;
+}
+
+.fold h3 {
+  margin: 0;
+}
+
+.fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 2px 0;
+  color: var(--color-label);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
+.fold-caret {
+  transition: transform 0.15s;
+}
+
+.fold.open .fold-caret {
+  transform: rotate(90deg);
+}
+
+.fold-summary {
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.fold.open > div {
+  padding-top: 10px;
+}
+
+@media (max-width: 900px) {
+  .summary-bar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .sb-cell:nth-child(3) {
+    border-left: none;
+  }
+  .sb-cell:nth-child(n + 3) {
+    border-top: 1px solid var(--color-line);
+  }
+}
+
+/* 窄屏：标题行放不下时换行，标题不再被挤成竖排（v4.14 走查） */
+.detail-title-row {
+  flex-wrap: wrap;
+}
+
+.detail-title-row h1 {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.detail-title-row .back,
+.detail-title-row .nav-card {
+  white-space: nowrap;
+}

@@ -28,11 +28,13 @@ SLUG = "review2scene--mdou2"
 SITE = f"https://{SLUG}.modelbest.co"
 REPO_URL = "https://codehub.devcloud.cn-north-4.huaweicloud.com/dd24575f5a4a4b9abfbdbf7e2d0061bd/review2scene--mdou2.git"
 SECRETS_FILE = ROOT / ".env.mdou2"
-SECRET_NAMES = ("ADMIN_TOKEN", "PROBE_TOKEN", "MODEL_SECRET_KEY", "POSTGRES_PASSWORD")
+SECRET_NAMES = ("ADMIN_TOKEN", "PROBE_TOKEN", "MODEL_SECRET_KEY", "POSTGRES_PASSWORD", "XHS_MCP_TOKEN")
 SKILL_DIR = Path.home() / ".claude" / "skills" / "mdou2-deploy"
 # 只上传构建要用的文件；git 忽略的（.env*、node_modules、dist…）不进包
-UPLOAD_PATHS = ["app", "web", "requirements.txt", "deploy/Dockerfile", "deploy/Dockerfile.postgres", "deploy/db-entrypoint.sh"]
+UPLOAD_PATHS = ["app", "web", "requirements.txt", "deploy/Dockerfile", "deploy/Dockerfile.postgres",
+                "deploy/db-entrypoint.sh", "deploy/Dockerfile.xhs"]
 PGDATA = "/var/lib/postgresql/data/r2s"  # 换成新目录就是一个空库：已有目录会跳过初始化
+XHS_URL = f"http://{SLUG}-xhs:18060"
 
 _secrets: dict[str, str] = {}
 
@@ -91,18 +93,24 @@ def components_spec() -> list[dict[str, Any]]:
              # 容器根目录只读，官方镜像初始化时要在套接字目录里建文件
              {"name": "pgrun", "kind": "persistent", "mountPath": "/var/run/postgresql", "sizeMi": 1024},
          ]},
+        # 小红书组件每次操作开一个浏览器，等扫码时浏览器开着约 1 GB，所以档位比别的组件高一档
+        {"name": "xhs", **common, "resourceTier": "large", "dockerfilePath": "deploy/Dockerfile.xhs",
+         "containerPort": 18060, "healthPath": "/health",
+         "volumes": [{"name": "xhsdata", "kind": "persistent", "mountPath": "/app/data", "sizeMi": 1024}]},
     ]
 
 
 def desired_env(s: dict[str, str]) -> dict[str, dict[str, str]]:
     # 组件之间按服务名 <应用>-<组件> 互访
     db_url = f"postgresql://r2s:{quote(s['POSTGRES_PASSWORD'], safe='')}@{SLUG}-db:5432/r2s"
+    xhs = {"XHS_MCP_URL": XHS_URL, "XHS_MCP_TOKEN": s["XHS_MCP_TOKEN"]}
     return {
         "web": {"DATABASE_URL": db_url, "MODEL_SECRET_KEY": s["MODEL_SECRET_KEY"],
-                "ADMIN_TOKEN": s["ADMIN_TOKEN"], "PROBE_TOKEN": s["PROBE_TOKEN"]},
-        "worker": {"APP_ROLE": "worker", "DATABASE_URL": db_url, "MODEL_SECRET_KEY": s["MODEL_SECRET_KEY"]},
+                "ADMIN_TOKEN": s["ADMIN_TOKEN"], "PROBE_TOKEN": s["PROBE_TOKEN"], **xhs},
+        "worker": {"APP_ROLE": "worker", "DATABASE_URL": db_url, "MODEL_SECRET_KEY": s["MODEL_SECRET_KEY"], **xhs},
         "db": {"POSTGRES_USER": "r2s", "POSTGRES_DB": "r2s", "POSTGRES_PASSWORD": s["POSTGRES_PASSWORD"],
                "PGDATA": PGDATA},
+        "xhs": {"AUTH_TOKEN": s["XHS_MCP_TOKEN"]},
     }
 
 

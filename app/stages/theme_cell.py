@@ -28,7 +28,7 @@ from app.llm.config import Settings, param_int
 from app.llm.client import LlmConfigError, LlmError
 from app.llm.roles import BadOutput, Truncated, call_json
 from app.scope import Scope, load_scope
-from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION
+from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION, XHS_PROMPT_VERSION
 from app.stages.quotes import QuoteLocator
 from app.taxonomy import DIRECTIONS, GENERAL_MAIN_SCENE, Vocab, build_vocab, load_library, scene_order
 
@@ -160,10 +160,10 @@ async def _rebuild_experiences(conn, study_id: int, scope: Scope) -> int:
         f"""
         SELECT DISTINCT ON (e.review_id) e.id, e.review_id, e.result, r.series_id
         FROM extractions e JOIN reviews r ON r.id = e.review_id
-        WHERE {where} AND e.result IS NOT NULL AND e.prompt_version = %s
+        WHERE {where} AND e.result IS NOT NULL AND e.prompt_version = ANY(%s)
         ORDER BY e.review_id, e.created_at DESC
         """,
-        params + [EXTRACT_VERSION],
+        params + [[EXTRACT_VERSION, XHS_PROMPT_VERSION]],  # 汽车之家、小红书各用各的抽取提示词
     )
     inserted = 0
     for extraction_id, review_id, result, series_id in await cur.fetchall():

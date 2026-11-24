@@ -13,16 +13,21 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from app.api.common import short_label
+from app.api.common import PLATFORM_NAMES, short_label
+from app.api.xhs import study_xhs_progress
 from app.db import aconnect
 from app.export import (
-    append_headers, append_rows, card_row, load_cards, main_headers, split_cards, stories_json, to_csv, to_xlsx,
+    append_headers, append_rows, card_row, load_cards, load_platform_owners, main_headers, review_url, split_cards,
+    stories_json, to_csv, to_xlsx,
 )
 from app.llm.config import load as load_settings, param_int
 from app.scenes import basis_label, group_scene, no_scene
 from app.scope import DEFAULT_YEARS, YEAR_CHOICES, load_scope, range_label, since_for
+from app.sources.xiaohongshu import account_snapshot as xhs_account_snapshot
 from app.stages.coverage import coverage
+from app.stages.xhs_collect import build_queries, default_search_name, scene_words
 from app.taxonomy import domain_of, feishu_tags, scene_label, scene_order
+from app.vehicle_search import match_studies
 
 router = APIRouter()
 BEIJING = timezone(timedelta(hours=8))
@@ -31,11 +36,17 @@ TASK_LABELS = {
     "fetch_list": "翻页抓口碑列表",
     "fetch_detail": "抓口碑详情",
     "extract": "抽取体验",
+    "xhs_search": "小红书搜索",
+    "xhs_detail": "取小红书笔记详情",
+    "xhs_screen": "小红书软广筛选",
     "theme_cell": "主题与用车场景",
     "points": "要点归并",
     "write_card": "写卡",
     "relate": "与场景库比对",
 }
+
+
+SOURCES = {"autohome", "xiaohongshu"}
 
 
 class StudyIn(BaseModel):
@@ -44,6 +55,8 @@ class StudyIn(BaseModel):
     names: list[str] = Field(min_length=1, max_length=20)
     brands: list[str] = Field(default_factory=list, max_length=20)
     sources: list[str] = Field(default=["autohome"])
+    # 小红书搜索用的车型名（v4.13），和 series_ids 一一对应；不填或留空用「品牌 + 车系名」
+    xhs_names: list[str] = Field(default_factory=list, max_length=20)
     initiator: str | None = Field(default=None, max_length=80)
     # 口碑时间范围（PLAN §5.1）：近 N 年，0 或不填表示全部
     review_years: int | None = Field(default=DEFAULT_YEARS, ge=0, le=max(YEAR_CHOICES))
@@ -55,10 +68,23 @@ async def create_study(body: StudyIn) -> dict:
     if not settings.roles.get("extract") or not settings.roles["extract"].primary:
         raise HTTPException(status_code=503, detail="请先在设置页配置「抽取」角色的模型，否则无法启动研究")
 
+    sources = list(dict.fromkeys(body.sources))
+    if not sources or set(sources) - SOURCES:
+        raise HTTPException(status_code=400, detail="来源只能是汽车之家、小红书")
     brands = body.brands + [""] * (len(body.series_ids) - len(body.brands))
     years = body.review_years or None
     since = since_for(years, datetime.now(BEIJING).date())
+    xhs_names: dict[str, str] = {}
+    if "xiaohongshu" in sources:
+        given = body.xhs_names + [""] * (len(body.series_ids) - len(body.xhs_names))
+        for sid, name, brand, alias in zip(body.series_ids, body.names, brands, given):
+            alias = " ".join(alias.split())[:40]
+            xhs_names[str(sid)] = alias or default_search_name(brand, name)
     async with await aconnect() as conn:
+        if "xiaohongshu" in sources:
+            account = await xhs_account_snapshot(conn)
+            if account["state"] != "ok":
+                raise HTTPException(status_code=409, detail=f"小红书账号{account['state_label']}，请先到设置页绑定")
         async with conn.transaction():
             for sid, ah_id, name, brand in zip(body.series_ids, body.autohome_ids, body.names, brands):
                 await conn.execute(
@@ -70,22 +96,36 @@ async def create_study(body: StudyIn) -> dict:
             # 研究号用自增序号（PLAN §6.7）：先占一个临时短号，拿到 id 后改成 R2S-{id}
             cur = await conn.execute(
                 "INSERT INTO studies (short_id, initiator, series_ids, sources, model_snapshot, params_snapshot, "
-                "review_years, review_since) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "review_years, review_since, xhs_search_names) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (
                     "tmp-" + secrets.token_hex(6), (body.initiator or "").strip() or None, body.series_ids,
-                    body.sources, json.dumps(_role_snapshot(settings)), json.dumps(settings.params),
-                    years, since,
+                    sources, json.dumps(_role_snapshot(settings)), json.dumps(settings.params),
+                    years, since, json.dumps(xhs_names, ensure_ascii=False) if xhs_names else None,
                 ),
             )
             study_id = (await cur.fetchone())[0]
             short_id = f"R2S-{study_id}"
             await conn.execute("UPDATE studies SET short_id=%s WHERE id=%s", (short_id, study_id))
+            words = scene_words(settings.params)
             for sid in body.series_ids:
-                if "autohome" in body.sources:
+                if "autohome" in sources:
                     await conn.execute(
                         "INSERT INTO tasks (study_id, series_id, task_type, payload) VALUES (%s,%s,%s,%s)",
                         (study_id, sid, "fetch_list", json.dumps({"page": 1})),
                     )
+                if "xiaohongshu" in sources:
+                    # 每款车搜「车型名」和「车型名 + 每个场景词」（PLAN §5.2 v4.13）
+                    for seq, word, query in build_queries(xhs_names[str(sid)], words):
+                        cur = await conn.execute(
+                            "INSERT INTO xhs_queries (study_id, series_id, seq, word, query) "
+                            "VALUES (%s,%s,%s,%s,%s) RETURNING id",
+                            (study_id, sid, seq, word, query),
+                        )
+                        (query_id,) = await cur.fetchone()
+                        await conn.execute(
+                            "INSERT INTO tasks (study_id, series_id, task_type, payload) VALUES (%s,%s,%s,%s)",
+                            (study_id, sid, "xhs_search", json.dumps({"query_id": query_id})),
+                        )
     return {"id": study_id, "short_id": short_id}
 
 
@@ -125,6 +165,25 @@ async def list_studies() -> list[dict]:
     ]
 
 
+@router.get("/search")
+async def search_studies(q: str = Query(..., max_length=60)) -> dict:
+    """研究记录搜索（v4.14）：返回对上的研究 id。车型按车型搜索的规则（品牌、片段、拼音、别名），另按编号、发起人。"""
+    async with await aconnect() as conn:
+        cur = await conn.execute(
+            "SELECT id, short_id, initiator, series_ids FROM studies ORDER BY created_at DESC LIMIT 200"
+        )
+        rows = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT id, name, brand FROM series WHERE id = ANY(%s)", (sorted({s for r in rows for s in r[3]}),),
+        )
+        series = {sid: (sid, name, brand) for sid, name, brand in await cur.fetchall()}
+    studies = [
+        {"id": r[0], "short_id": r[1], "initiator": r[2], "series": [series[s] for s in r[3] if s in series]}
+        for r in rows
+    ]
+    return {"query": q.strip(), "ids": match_studies(q, studies), "total": len(studies)}
+
+
 @router.get("/{study_id}/progress")
 async def study_progress(study_id: int) -> dict:
     async with await aconnect() as conn:
@@ -155,18 +214,21 @@ async def study_progress(study_id: int) -> dict:
         scope = await load_scope(conn, study_id)
         where, params = scope.sql()
         # 列表里见到的全部口碑 / 时间范围内的口碑 / 范围内已抽取的口碑
+        # 这三个数只算汽车之家；小红书的进度另见 xhs
         cur = await conn.execute(
-            f"SELECT count(*), count(*) FILTER (WHERE {where}) FROM reviews r WHERE r.series_id = ANY(%s)",
+            f"SELECT count(*), count(*) FILTER (WHERE {where}) FROM reviews r "
+            "WHERE r.series_id = ANY(%s) AND r.platform = 'autohome'",
             params + [series_ids],
         )
         listed_count, review_count = await cur.fetchone()
         cur = await conn.execute(
             "SELECT count(DISTINCT e.review_id) FROM extractions e JOIN reviews r ON r.id=e.review_id "
-            f"WHERE {where} AND e.result IS NOT NULL",
+            f"WHERE {where} AND r.platform = 'autohome' AND e.result IS NOT NULL",
             params,
         )
         extracted_count = (await cur.fetchone())[0]
         names = await _series_names(conn, series_ids)
+        xhs = await study_xhs_progress(conn, study_id) if "xiaohongshu" in (sources or []) else None
 
     return {
         "id": s_id, "short_id": short_id, "status": status, "created_at": created_at, "initiator": initiator,
@@ -175,6 +237,7 @@ async def study_progress(study_id: int) -> dict:
         "reviews_listed": listed_count, "reviews_fetched": review_count, "reviews_extracted": extracted_count,
         "card_count": card_count, "error_summary": error_summary, "notes": notes or {},
         "tasks": task_counts, "task_labels": TASK_LABELS, "failures": failures,
+        "sources": sources, "xhs": xhs,
     }
 
 
@@ -229,7 +292,7 @@ async def study_experiences(
         """
         cur = await conn.execute(
             f"""
-            SELECT e.id, r.show_id, r.spec_name, r.syear, r.post_time, r.series_id, exp
+            SELECT e.id, r.show_id, r.spec_name, r.syear, r.post_time, r.series_id, r.platform, r.xhs_token, exp
             {from_sql}
             ORDER BY r.post_time DESC NULLS LAST, e.id
             LIMIT %s OFFSET %s
@@ -237,11 +300,13 @@ async def study_experiences(
             params + [max(1, min(limit, 500)), max(0, offset)],
         )
         items = []
-        for extraction_id, show_id, spec_name, syear, post_time, series_id, exp in await cur.fetchall():
+        for (extraction_id, show_id, spec_name, syear, post_time, series_id, platform, xhs_token,
+             exp) in await cur.fetchall():
             items.append({
                 "extraction_id": extraction_id, "show_id": show_id, "spec_name": spec_name, "syear": syear,
                 "post_time": str(post_time) if post_time else None, "series_id": series_id,
-                "autohome_url": f"https://k.autohome.com.cn/detail/view_{show_id}.html", **exp,
+                "platform": PLATFORM_NAMES.get(platform, platform), "url": review_url(platform, show_id, xhs_token),
+                **exp,
             })
         cur = await conn.execute(f"SELECT count(*) {from_sql}", params)
         total = (await cur.fetchone())[0]
@@ -313,6 +378,7 @@ async def load_card_list(conn, study_ids: list[int]) -> tuple[list[dict[str, Any
         (study_ids,),
     )
     sections = Counter({name: n for name, n in await cur.fetchall()})
+    platforms = await load_platform_owners(conn, [r[0] for r in rows])
 
     items = []
     for r in rows:
@@ -331,6 +397,8 @@ async def load_card_list(conn, study_ids: list[int]) -> tuple[list[dict[str, Any
             "value_theme": r[15], "user_value": r[16], "story_preview": _first_paragraph(r[17]), "insight": r[18],
             "review_count": r[19], "owner_count": r[20], "counter_count": r[21], "relation": r[22],
             "relation_refs": r[23], "issue_count": len(r[24] or []), "vehicles": vehicles.get(r[0], []),
+            # 来源构成（v4.13）：各平台的车主数
+            "sources": platforms.get(r[0], []),
             "study_id": r[27], "study_short": r[28],
         })
     return items, themes, sections
@@ -361,6 +429,7 @@ async def study_cards(
     polarity: str | None = None,
     vehicle: list[int] = Query(default=[]),
     relation: str | None = None,
+    platform: str | None = Query(default=None, pattern="^(xiaohongshu|autohome)$"),
 ) -> dict:
     async with await aconnect() as conn:
         cur = await conn.execute(
@@ -377,6 +446,10 @@ async def study_cards(
         if relation and item["relation"] != relation:
             return False
         if vehicle and not any(v["series_id"] in vehicle for v in item["vehicles"]):
+            return False
+        # 平台：有小红书证据的卡 / 只有汽车之家证据的卡
+        has_xhs = any(p["platform"] == "xiaohongshu" for p in item["sources"])
+        if platform == "xiaohongshu" and not has_xhs or platform == "autohome" and has_xhs:
             return False
         return True
 

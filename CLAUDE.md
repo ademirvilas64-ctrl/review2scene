@@ -54,6 +54,7 @@
 - 飞书标签有增减：标签底表下载成 Excel 后 `uv run python -I app/tags_import.py <xlsx> app/vocab/feishu_tags.json`，提交生成的 JSON
 - 本地整套：`deploy/build_local.sh` 后 `docker compose -f deploy/compose.yaml --env-file .env up -d`，访问 http://127.0.0.1:8000
   - 仓库路径含中文，Docker 不能直接在这里构建；build_local.sh 会先把构建上下文复制到 /tmp
+  - 小红书组件（本机测试）：苹果芯片 Mac 上在终端里运行 `bash deploy/xhs_local.sh`（v2.7.4 原生版，Ctrl-C 停止）；compose 里的 xhs 组件只有 Intel 版，在 Mac 上转译运行会卡住
 - 部署上线：`uv run python deploy/mdou2.py deploy`（上传、云端构建、发布，约 6 分钟）；状态：`uv run python deploy/mdou2.py status`
   - 前提：appctl 已登录（7 天过期，`appctl auth login`）、装了 mdou2 部署技能；生产密钥在本机 `.env.mdou2`（已 gitignore，和开发用的 `.env` 是两套）
   - 组件、平台的坑和首次搭建记录见 deploy/MDOU.md；旧的 M豆（deploy/mdou.py）已停用

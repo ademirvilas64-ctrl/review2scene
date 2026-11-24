@@ -22,8 +22,12 @@ from app.stages.quotes import QuoteLocator
 
 logger = logging.getLogger(__name__)
 
+# 汽车之家口碑抽取
 PROMPT_VERSION = "m4-v1"
 CHUNK_CHARS = 3500  # 每次送给模型的分段正文上限（字）
+
+# 小红书笔记抽取
+XHS_PROMPT_VERSION = "xhs-v1"
 
 POLARITIES = ("好评", "值得分享", "不满", "不及预期")
 SHARE_SIGNALS = ("他人称赞", "主动推荐", "意外惊喜", "生活化比喻", "无")
@@ -73,6 +77,56 @@ JSON：sections 是按页面顺序排列的分段 [{no, name, score, note, text}
       "context": {"who": ["老人", "孩子"], "where": "全家出门", "stage_hint": "在车内 - 行驶中"},
       "nodes": [
         {"role": "体验", "text": "家人夸买得好", "quote": "原文逐字片段", "section": 0}
+      ]
+    }
+  ]
+}
+"""
+
+XHS_SYSTEM_PROMPT = """\
+你是一名用户体验研究员，从小红书笔记里提取车主的用车体验。
+
+## 任务
+找出这位车主描述的**全部体验**。每个体验拆成若干节点，每个节点都附一段原文引文。
+
+## 体验类型 polarity
+- 好评：明确说好、满意、实用
+- 值得分享：好评，且带分享信号（别人夸、主动推荐、"没想到"、"××神器"式比喻、带人物和时刻的具体叙事）
+- 不满：明确说不好、头疼、后悔
+- 不及预期：与预期、宣传或以前用的车相比有落差，例如"本以为…结果…""有××但还是得…"
+
+## 节点角色 role
+- 情境：谁、何时、何地、用车阶段（例如"带老人孩子出门""老小区窄车位"）
+- 触点：具体的功能、配置或服务
+- 体验：车主的评价本身（好、坏或落差）——每个体验必须有这个节点
+- 原因：为什么好 / 为什么不好，可以有多个
+- 影响：带来的后果
+- 对照：与以前、别的车或预期相比
+- 应对：车主自己的变通办法
+
+## 规则
+1. **只抽和这款车有关的体验**。小红书笔记里可能夹杂风景、美食、穿搭等内容，只看和用车相关的部分。
+2. 每个节点的 quote 必须从笔记原文里**逐字复制**一段连续文字，不改任何字、标点、空格和 emoji；section 填这段文字所在分段的 no。
+3. 原文里找不到证据的节点不要输出，不要补全、不要推测。
+4. 标题也是原文的一部分，可以作为引文来源（section 填标题所在的分段序号）。
+5. 不预设"豪华感 / 面子 / 身份"框架：停车、补能、带娃、通勤、独处、空间、车机……体验来自哪里就记哪里。
+6. touchpoint 是体验围绕的功能或配置的简短名称；context 是归一化的情境标签。它们只用于归类，不能代替引文。
+7. 同一篇笔记可以有多个体验，各自独立输出；同一件事不要重复输出。
+8. 小红书笔记的写法比较随意，会有 emoji、话题标签（#...#）、换行符等，引文时照抄，不要删除或改写。
+
+## 输入
+JSON：sections 是笔记的标题和正文 [{no, name, text}]；meta 是车型信息。
+
+## 输出（只输出 JSON）
+{
+  "experiences": [
+    {
+      "polarity": "好评|值得分享|不满|不及预期",
+      "touchpoint": "后备箱空间",
+      "share_signal": "他人称赞|主动推荐|意外惊喜|生活化比喻|无",
+      "context": {"who": ["朋友"], "where": "自驾游", "stage_hint": "车外 - 上下车"},
+      "nodes": [
+        {"role": "体验", "text": "后备箱够用", "quote": "原文逐字片段（含 emoji）", "section": 1}
       ]
     }
   ]
@@ -170,15 +224,33 @@ def _validate_shape(data: Any) -> None:
 
 
 async def _extract_chunk(
-    settings: Settings, chunk: list[dict[str, Any]], meta: dict[str, Any], semaphore, depth: int = 0,
+    settings: Settings,
+    chunk: list[dict[str, Any]],
+    meta: dict[str, Any],
+    semaphore,
+    depth: int = 0,
+    platform: str = "autohome",
 ) -> list[dict[str, Any]]:
+    """抽取一块分段的体验
+
+    Args:
+        platform: "autohome" 或 "xiaohongshu"
+    """
+    # 根据平台选择提示词
+    if platform == "xiaohongshu":
+        system_prompt = XHS_SYSTEM_PROMPT
+        prompt_version = XHS_PROMPT_VERSION
+    else:
+        system_prompt = SYSTEM_PROMPT
+        prompt_version = PROMPT_VERSION
+
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": build_input(chunk, meta)},
     ]
     try:
         data, _ = await call_json(
-            settings, "extract", messages, prompt_version=PROMPT_VERSION,
+            settings, "extract", messages, prompt_version=prompt_version,
             semaphore=semaphore, validate=_validate_shape,
         )
     except Truncated:
@@ -186,22 +258,32 @@ async def _extract_chunk(
             raise
         half = len(chunk) // 2
         logger.info("抽取输出被截断，按分段拆成 %d + %d 段重试", half, len(chunk) - half)
-        return (await _extract_chunk(settings, chunk[:half], meta, semaphore, depth + 1)
-                + await _extract_chunk(settings, chunk[half:], meta, semaphore, depth + 1))
+        return (await _extract_chunk(settings, chunk[:half], meta, semaphore, depth + 1, platform)
+                + await _extract_chunk(settings, chunk[half:], meta, semaphore, depth + 1, platform))
     return data.get("experiences") or []
 
 
 async def extract_review(
     *, review_id: int, sections: list[dict[str, Any]], meta: dict[str, Any],
-    settings: Settings, semaphore=None,
+    settings: Settings, semaphore=None, platform: str = "autohome",
 ) -> list[dict[str, Any]]:
-    """抽取一条口碑的全部体验，结果写入 extractions。同样的输入已抽过就直接复用。"""
+    """抽取一条口碑的全部体验，结果写入 extractions。同样的输入已抽过就直接复用。
+
+    Args:
+        platform: "autohome" 或 "xiaohongshu"
+    """
+    # 根据平台选择提示词版本
+    if platform == "xiaohongshu":
+        prompt_version = XHS_PROMPT_VERSION
+    else:
+        prompt_version = PROMPT_VERSION
+
     rc = resolve_role(settings, "extract")
     mc = rc.primary
     assert mc is not None
     full_input = build_input(sections, meta)
     cache_key = make_cache_key(
-        mc.service.base_url, mc.model_name, mc.thinking_off, PROMPT_VERSION, full_input,
+        mc.service.base_url, mc.model_name, mc.thinking_off, prompt_version, full_input,
     )
     async with await aconnect() as conn:
         cur = await conn.execute(
@@ -217,7 +299,7 @@ async def extract_review(
     failure: Exception | None = None
     try:
         for chunk in chunk_sections(sections):
-            raw_experiences += await _extract_chunk(settings, chunk, meta, semaphore)
+            raw_experiences += await _extract_chunk(settings, chunk, meta, semaphore, platform=platform)
     except Exception as exc:  # 记下失败原因，再原样抛给任务循环（熔断要按类型区别处理）
         failure = exc
         error = f"{type(exc).__name__}: {exc}"[:500]
@@ -235,7 +317,7 @@ async def extract_review(
                   latency_ms=EXCLUDED.latency_ms, error=EXCLUDED.error, created_at=now()
             """,
             (
-                review_id, mc.id, PROMPT_VERSION, cache_key,
+                review_id, mc.id, prompt_version, cache_key,
                 json.dumps(experiences, ensure_ascii=False) if error is None else None,
                 json.dumps(raw_experiences, ensure_ascii=False)[:200_000],
                 latency_ms, error,

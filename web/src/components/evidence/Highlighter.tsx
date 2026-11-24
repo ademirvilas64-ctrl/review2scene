@@ -49,8 +49,9 @@ export default function Highlighter({
           .join(" ");
         return (
           <span key={seg.start} className={cls} data-hit={startHits.length ? Math.min(...startHits) : undefined}>
-            {seg.badges.map((b) => (
-              <sup key={`${b.key}-${b.start}-${b.end}`} className="hl-badge" aria-hidden="true">
+            {/* 反向声音的引文都叫 counter，同一句被两个节点引用时起止也一样，键里带上序号才不重复 */}
+            {seg.badges.map((b, i) => (
+              <sup key={`${b.key}-${b.start}-${b.end}-${i}`} className="hl-badge" aria-hidden="true">
                 {b.label}
               </sup>
             ))}

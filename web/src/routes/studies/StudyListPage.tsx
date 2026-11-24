@@ -1,6 +1,9 @@
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
+import { useStudySearch } from "../../api/queries";
+import { useDebounced } from "../../lib/debounce";
+import { useScrollMemory } from "../../lib/scrollMemory";
 
 type Study = {
   id: number;
@@ -40,6 +43,18 @@ export default function StudyListPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  // 搜索（PLAN §10.3 v4.14）：车型按车型搜索的规则，另按编号、发起人；关键词写进链接
+  const [sp, setSp] = useSearchParams();
+  const [keyword, setKeyword] = useState(() => sp.get("q") ?? "");
+  const q = useDebounced(keyword.trim(), 200);
+  useEffect(() => {
+    if ((sp.get("q") ?? "") !== q) setSp(q ? { q } : {}, { replace: true });
+  }, [q, sp, setSp]);
+  const found = useStudySearch(q);
+  const matched = q && found.data ? new Set(found.data.ids) : null;
+  const shown = matched ? studies.filter((s) => matched.has(s.id)) : studies;
+  useScrollMemory(!loading && (!q || Boolean(found.data)));
+
   const chosen = studies.filter((s) => picked.has(s.id)).sort((a, b) => a.id - b.id);
   const cards = chosen.reduce((n, s) => n + s.card_count, 0);
 
@@ -63,10 +78,30 @@ export default function StudyListPage() {
       {!loading && studies.length === 0 && (
         <p className="hint">还没有研究，点右上角发起第一个。</p>
       )}
+      {studies.length > 0 && (
+        <div className="list-search">
+          <input
+            type="search"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="搜车型、品牌、研究编号或发起人"
+            aria-label="搜索研究"
+          />
+          {matched && <span className="meta">匹配 {shown.length} 个 / 共 {studies.length} 个</span>}
+        </div>
+      )}
       {studies.some((s) => s.card_count > 0) && (
         <p className="meta">想把几个研究的场景卡放在一起看：勾选左边的方框，再点底部的「合并查看」。</p>
       )}
-      {studies.length > 0 && (
+      {matched && shown.length === 0 && (
+        <div className="empty-search">
+          <p>没有和「{q}」对得上的研究。</p>
+          <p style={{ marginTop: 8 }}>
+            <Link className="button" to={`/studies/new?${new URLSearchParams({ q })}`}>用「{q}」发起新研究 →</Link>
+          </p>
+        </div>
+      )}
+      {shown.length > 0 && (
         <table className="result-table">
           <thead>
             <tr>
@@ -81,7 +116,7 @@ export default function StudyListPage() {
             </tr>
           </thead>
           <tbody>
-            {studies.map((s) => (
+            {shown.map((s) => (
               <tr key={s.id}>
                 <td className="col-check">
                   <input

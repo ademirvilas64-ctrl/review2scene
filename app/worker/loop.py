@@ -1,9 +1,12 @@
-"""Worker 主循环：汽车之家采集 → 体验抽取 → 主题与用车场景 → 要点归并 → 写卡 → 与场景库比对。
+"""Worker 主循环：汽车之家 / 小红书采集 → 体验抽取 → 主题与用车场景 → 要点归并 → 写卡 → 与场景库比对。
 
 - 任务队列是 Postgres 任务表；领任务用一条 UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)，
   多个 worker 实例同时领也不会领到同一个。
 - 采集任务和模型任务各有并发上限，有空位才领新任务：采集受汽车之家全局间隔约束，多领没用；
   模型任务上限为 LLM 并发 × 2。两类分开领，抓取和抽取同时进行（边抓边抽）。
+- 小红书的搜索、取详情另成一池，一次只跑一个（全员共用一个账号，跨进程还有一把锁，见 sources/xiaohongshu.py）；
+  流程见 stages/xhs_collect.py。小红书停了（被拦、登录过期、额度用完）只结束这个研究的小红书任务，不延后、
+  不算失败，原因写进 stage_notes.xhs，汽车之家照常出卡。
 - 续跑：每个 worker 定时写心跳；worker 重启或心跳停了，它手里"进行中"的任务放回队列。
   本进程自己正在跑的任务不放：电脑休眠后容器时钟会跳一大截，醒来时连自己的心跳都显得过期，
   不排除的话同一个任务会跑两份（第二份在"与场景库比对"之后写完，会把比对结果冲掉）。
@@ -31,6 +34,8 @@ from app.llm.config import load as load_settings, param_int
 from app.llm.roles import RoleNotConfigured
 from app.scope import load_scope
 from app.sources.autohome import AutohomeBlocked, AutohomeClient, purpose_names
+from app.sources.xiaohongshu import XhsBusy, XhsStopped
+from app.stages import xhs_collect
 from app.stages.cards import run_write_cards
 from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION, extract_review
 from app.stages.points import run_points
@@ -43,6 +48,7 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL = 3
 MAX_ATTEMPTS = 3
 FETCH_INFLIGHT = 2
+XHS_INFLIGHT = 1
 REAP_EVERY = 30
 HEARTBEAT_EVERY = 10
 WORKER_ID = socket.gethostname()
@@ -54,7 +60,8 @@ MODEL_NOTICE_PREFIXES = ("模型服务", "未配置「")
 _BACKGROUND: set[asyncio.Task] = set()  # 清提示的后台协程，留着引用免得被回收
 
 FETCH_TYPES = ("fetch_list", "fetch_detail")
-MODEL_TYPES = ("extract", "theme_cell", "points", "write_card", "relate")
+XHS_TYPES = xhs_collect.FETCH_TYPES
+MODEL_TYPES = ("extract", "xhs_screen", "theme_cell", "points", "write_card", "relate")
 STAGES = ("theme_cell", "points", "write_card", "relate")
 
 HEARTBEAT_DDL = """
@@ -136,13 +143,18 @@ async def _mark_failed(conn: psycopg.AsyncConnection, task_id: int, attempts: in
     )
 
 
-async def _defer(conn: psycopg.AsyncConnection, task: dict, seconds: int, error: str, summary: str) -> None:
-    """延后重试，不消耗重试次数。"""
+async def _requeue(conn: psycopg.AsyncConnection, task: dict, seconds: int, error: str) -> None:
+    """放回队列稍后再做，不消耗重试次数。"""
     await conn.execute(
         "UPDATE tasks SET status='retry', last_error=%s, claimed_by=NULL, "
         "scheduled_at=now() + make_interval(secs=>%s) WHERE id=%s",
         (error, seconds, task["id"]),
     )
+
+
+async def _defer(conn: psycopg.AsyncConnection, task: dict, seconds: int, error: str, summary: str) -> None:
+    """延后重试，不消耗重试次数；原因写到研究上。"""
+    await _requeue(conn, task, seconds, error)
     await conn.execute(
         "UPDATE studies SET error_summary=%s, updated_at=now() WHERE id=%s", (summary, task["study_id"]),
     )
@@ -281,7 +293,7 @@ async def _handle_fetch_list(conn: psycopg.AsyncConnection, task: dict, settings
               (autohome_id, series_id, show_id, spec_name, syear, post_time, username, author_id, is_auth,
                distance, buy_price, bought_date, ownership_period, score_list, helpful_count, view_count, purposes)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (show_id) DO UPDATE SET author_id = coalesce(reviews.author_id, EXCLUDED.author_id),
+            ON CONFLICT (platform, show_id) DO UPDATE SET author_id = coalesce(reviews.author_id, EXCLUDED.author_id),
                                                 purposes = coalesce(EXCLUDED.purposes, reviews.purposes)
             RETURNING id, raw_html IS NOT NULL, post_time
             """,
@@ -356,17 +368,24 @@ async def _handle_extract(conn: psycopg.AsyncConnection, task: dict, settings) -
     if not sections:
         raise ValueError(f"口碑 {review_id} 没有可解析的分段")
     cur = await conn.execute(
-        "SELECT r.spec_name, r.syear, r.post_time, r.distance, r.buy_price, s.name "
+        "SELECT r.spec_name, r.syear, r.post_time, r.distance, r.buy_price, s.name, r.platform "
         "FROM reviews r JOIN series s ON s.id = r.series_id WHERE r.id=%s",
         (review_id,),
     )
-    spec_name, syear, post_time, distance, buy_price, series_name = await cur.fetchone()
-    meta = {
-        "series": series_name, "spec_name": spec_name, "syear": syear,
-        "post_time": str(post_time) if post_time else None, "distance": distance, "buy_price": buy_price,
-    }
+    spec_name, syear, post_time, distance, buy_price, series_name, platform = await cur.fetchone()
+    if platform == xhs_collect.PLATFORM:  # 小红书笔记没有款型、里程、价格
+        meta = {"series": series_name, "post_time": str(post_time) if post_time else None}
+    else:
+        meta = {
+            "series": series_name, "spec_name": spec_name, "syear": syear,
+            "post_time": str(post_time) if post_time else None, "distance": distance, "buy_price": buy_price,
+        }
     await extract_review(review_id=review_id, sections=sections, meta=meta, settings=settings,
-                         semaphore=llm_semaphore())
+                         semaphore=llm_semaphore(), platform=platform)
+
+
+async def _handle_xhs_screen(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await xhs_collect.handle_screen(conn, task, settings, llm_semaphore())
 
 
 async def _handle_theme_cell(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
@@ -389,6 +408,9 @@ _HANDLERS = {
     "fetch_list": _handle_fetch_list,
     "fetch_detail": _handle_fetch_detail,
     "extract": _handle_extract,
+    "xhs_search": xhs_collect.handle_search,
+    "xhs_detail": xhs_collect.handle_detail,
+    "xhs_screen": _handle_xhs_screen,
     "theme_cell": _handle_theme_cell,
     "points": _handle_points,
     "write_card": _handle_write_card,
@@ -429,6 +451,12 @@ async def _run_task(task: dict) -> None:
             msg = str(exc)[:500]
             logger.warning("汽车之家风控拦截：%s，任务 %d 延后 120 秒重试", msg, task["id"])
             await _defer(conn, task, 120, msg, f"汽车之家采集暂停：{msg}")
+        except XhsStopped as exc:
+            msg = str(exc)[:500]
+            logger.warning("研究 %d 的小红书采集停止：%s", task["study_id"], msg)
+            await xhs_collect.stop_study(conn, task["study_id"], msg, task["id"])
+        except XhsBusy as exc:
+            await _requeue(conn, task, 30, str(exc)[:500])
         except BreakerOpen as exc:
             await _defer(conn, task, 60, str(exc)[:500], BREAKER_NOTICE)
         except RoleNotConfigured as exc:
@@ -441,6 +469,8 @@ async def _run_task(task: dict) -> None:
             msg = f"{type(exc).__name__}: {exc}"[:500]
             logger.warning("任务 %d (%s) 失败（第 %d 次）：%s", task["id"], task["task_type"], attempts, msg)
             await _mark_failed(conn, task["id"], attempts, msg)
+            if attempts >= MAX_ATTEMPTS and task["task_type"] in xhs_collect.TASK_TYPES:
+                await xhs_collect.on_task_failed(conn, task, msg, settings)
         await _advance(conn, task["study_id"])
 
 
@@ -449,6 +479,7 @@ async def _run_task(task: dict) -> None:
 async def _loop(stop: asyncio.Event) -> None:
     fetching: set[asyncio.Task] = set()
     modeling: set[asyncio.Task] = set()
+    xhs_fetching: set[asyncio.Task] = set()
     last_reap = 0.0
     while not stop.is_set():
         try:
@@ -460,7 +491,9 @@ async def _loop(stop: asyncio.Event) -> None:
                 if time.monotonic() - last_reap > REAP_EVERY:
                     await _reap_orphans(conn)
                     last_reap = time.monotonic()
-                for pool, cap, types in ((modeling, model_cap, MODEL_TYPES), (fetching, FETCH_INFLIGHT, FETCH_TYPES)):
+                pools = ((modeling, model_cap, MODEL_TYPES), (fetching, FETCH_INFLIGHT, FETCH_TYPES),
+                         (xhs_fetching, XHS_INFLIGHT, XHS_TYPES))
+                for pool, cap, types in pools:
                     if len(pool) >= cap:
                         continue
                     task = await _claim_task(conn, types)
@@ -470,7 +503,7 @@ async def _loop(stop: asyncio.Event) -> None:
                         t.add_done_callback(pool.discard)
                         claimed = True
             if not claimed:
-                busy = fetching | modeling
+                busy = fetching | modeling | xhs_fetching
                 if busy:
                     await asyncio.wait(busy, timeout=POLL_INTERVAL, return_when=asyncio.FIRST_COMPLETED)
                 else:
@@ -479,7 +512,7 @@ async def _loop(stop: asyncio.Event) -> None:
             logger.exception("worker 主循环异常，等待后继续")
             await asyncio.sleep(POLL_INTERVAL)
     # 停机：给在跑的任务一点时间收尾；没做完的下次启动时会被放回队列
-    pending = fetching | modeling
+    pending = fetching | modeling | xhs_fetching
     if pending:
         await asyncio.wait(pending, timeout=20)
 

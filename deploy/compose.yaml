@@ -1,7 +1,8 @@
 # 本地运行（与 M豆 上的组件一一对应）：
 #   deploy/build_local.sh                                   # 先构建镜像 review2scene:local
 #   docker compose -f deploy/compose.yaml --env-file .env up -d
-# 加上小红书组件：在命令里加 --profile xhs
+# 加上小红书组件：在命令里加 --profile xhs（镜像只有 Intel 版）。苹果芯片 Mac 上改用原生版：运行 deploy/xhs_local.sh，
+# 并在 .env 里设 XHS_MCP_URL=http://host.docker.internal:18060（web、worker 的组件地址默认是 http://xhs:18060）
 # 三个组件都设了 restart: unless-stopped：电脑重启、Docker 重开后自动起来，不用再手动 up
 # （前提是 Docker Desktop 设了登录时自动启动）。手动 docker compose stop 过的不会自己起来。
 name: review2scene
@@ -37,7 +38,7 @@ services:
       APP_ROLE: web
       ADMIN_TOKEN: ${ADMIN_TOKEN:?在 .env 中设置 ADMIN_TOKEN}
       PROBE_TOKEN: ${PROBE_TOKEN:?在 .env 中设置 PROBE_TOKEN}
-      XHS_MCP_URL: http://xhs:18060
+      XHS_MCP_URL: ${XHS_MCP_URL:-http://xhs:18060}
       XHS_MCP_TOKEN: ${XHS_MCP_TOKEN:-}
     ports:
       - "127.0.0.1:8000:8000"
@@ -52,14 +53,16 @@ services:
     environment:
       <<: *app-env
       APP_ROLE: worker
+      XHS_MCP_URL: ${XHS_MCP_URL:-http://xhs:18060}
+      XHS_MCP_TOKEN: ${XHS_MCP_TOKEN:-}
     depends_on:
       db:
         condition: service_healthy
 
   xhs:
     profiles: ["xhs"]
-    # xiaohongshu-mcp v2.5.5（Apache-2.0）。作者的阿里云镜像源与 Docker Hub 上同一摘要，按摘要锁定版本
-    image: crpi-hocnvtkomt7w9v8t.cn-beijing.personal.cr.aliyuncs.com/xpzouying/xiaohongshu-mcp@sha256:5bc690d0c7907f069886ddeb6b37abbe4bdd37bd431975b914c7c27435b1b602
+    # xiaohongshu-mcp v2.7.4（Apache-2.0）Intel 版，和线上 deploy/Dockerfile.xhs 同一摘要；作者的阿里云镜像源
+    image: crpi-hocnvtkomt7w9v8t.cn-beijing.personal.cr.aliyuncs.com/xpzouying/xiaohongshu-mcp@sha256:90105616646a59babd3351503084ce8347eb2c2a7df166b0165efdc0306ed1f0
     platform: linux/amd64
     init: true
     environment:

@@ -1,13 +1,17 @@
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { api, getAdminToken, setAdminToken } from "../../api/client";
 import { cleanToken } from "../../lib/token";
+import { ErrorBox, ParamsTable, Section, SMALL, message, type Param } from "./shared";
+import { XhsAccountSection, XhsSearchSection } from "./XhsSettings";
 
 type Service = { id: number; name: string; base_url: string; api_key_tail: string; is_active: boolean };
 type ModelConfig = { id: number; service_id: number; model_name: string; thinking_on: object | null; thinking_off: object | null; json_mode: boolean; is_active: boolean };
 type Role = { role: string; primary_model: number | null; fallback_model: number | null; thinking: boolean; max_tokens: number; temperature: number };
-type Param = { key: string; value: string; description: string };
 type Check = { name: string; pass: boolean; note: string };
 type TestResult = { model: string; endpoint: string; checks: Check[] };
+
+// 小红书的参数放在「小红书搜索」里，不在通用参数表里重复
+const XHS_PARAM = /^xhs_/;
 
 const ROLE_LABELS: Record<string, string> = {
   extract: "抽取（主力）",
@@ -16,26 +20,6 @@ const ROLE_LABELS: Record<string, string> = {
   write_card: "写卡",
   verify: "校验",
 };
-
-const SMALL = { padding: "3px 8px", fontSize: "var(--fs-meta)" } as const;
-
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section className="section">
-      <h2>{title}</h2>
-      {hint && <p className="hint">{hint}</p>}
-      <div style={{ marginTop: 12 }}>{children}</div>
-    </section>
-  );
-}
-
-function ErrorBox({ error }: { error: string | null }) {
-  return error ? <div className="error-box" role="alert">{error}</div> : null;
-}
-
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 export default function SettingsPage() {
   const [token, setToken] = useState(getAdminToken());
@@ -117,7 +101,11 @@ export default function SettingsPage() {
       <ModelServicesSection services={services} isAdmin={isAdmin} onRefresh={loadAll} />
       <ModelsSection models={models} services={services} isAdmin={isAdmin} onRefresh={loadAll} />
       <RolesSection roles={roles} models={models} isAdmin={isAdmin} onRefresh={loadAll} />
-      <ParamsSection params={params} isAdmin={isAdmin} onRefresh={loadAll} />
+      <XhsAccountSection isAdmin={isAdmin} />
+      <XhsSearchSection params={params.filter((p) => XHS_PARAM.test(p.key))} isAdmin={isAdmin} onRefresh={loadAll} />
+      <Section title="运行参数">
+        <ParamsTable params={params.filter((p) => !XHS_PARAM.test(p.key))} isAdmin={isAdmin} onRefresh={loadAll} />
+      </Section>
     </main>
   );
 }
@@ -434,50 +422,6 @@ function RolesSection({ roles, models, isAdmin, onRefresh }: { roles: Role[]; mo
           </div>
         </form>
       )}
-    </Section>
-  );
-}
-
-function ParamsSection({ params, isAdmin, onRefresh }: { params: Param[]; isAdmin: boolean; onRefresh: () => void }) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function save(key: string) {
-    setBusy(true); setError(null);
-    try {
-      await api(`/api/settings/params/${key}`, { method: "PUT", body: { value: draft }, admin: true });
-      setEditing(null); onRefresh();
-    } catch (err) { setError(message(err)); }
-    finally { setBusy(false); }
-  }
-
-  return (
-    <Section title="运行参数">
-      <table className="result-table">
-        <thead><tr><th>参数</th><th>说明</th><th>当前值</th>{isAdmin && <th />}</tr></thead>
-        <tbody>
-          {params.map((p) => (
-            <tr key={p.key}>
-              <td className="meta">{p.key}</td>
-              <td>{p.description}</td>
-              <td>
-                {editing === p.key ? (
-                  <span className="row">
-                    <input value={draft} onChange={(e) => setDraft(e.target.value)} style={{ width: 120 }} />
-                    <button onClick={() => save(p.key)} disabled={busy} style={SMALL}>保存</button>
-                    <button className="secondary" onClick={() => setEditing(null)} style={SMALL}>取消</button>
-                    {error && <span className="fail">{error}</span>}
-                  </span>
-                ) : p.value}
-              </td>
-              {isAdmin && <td>{editing !== p.key && <button className="secondary" onClick={() => { setEditing(p.key); setDraft(p.value); }} style={SMALL}>编辑</button>}</td>}
-            </tr>
-          ))}
-          {params.length === 0 && <tr><td colSpan={4} className="hint">暂无</td></tr>}
-        </tbody>
-      </table>
     </Section>
   );
 }

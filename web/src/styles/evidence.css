@@ -269,3 +269,20 @@
     overflow: visible;
   }
 }
+
+/* 来源平台标记（v4.13） */
+.platform-tag {
+  padding: 0 5px;
+  margin-right: 2px;
+}
+
+.platform-xiaohongshu {
+  background: var(--tag-xhs-bg);
+  color: var(--tag-xhs-fg);
+}
+
+.reader-copy {
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: var(--fs-meta);
+}

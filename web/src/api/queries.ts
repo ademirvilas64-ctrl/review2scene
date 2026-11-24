@@ -1,6 +1,6 @@
 /** TanStack Query：请求缓存、详情预取、证据列表按游标翻页（PLAN §10.4）。 */
 
-import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "./client";
 import type {
@@ -13,6 +13,8 @@ import type {
   StudyMarks,
   ThemeDetail,
   ThemeOverview,
+  VehicleSearch,
+  XhsAccount,
 } from "./types";
 
 export const EVIDENCE_PAGE = 30;
@@ -151,5 +153,34 @@ export function useMergedCards(studyIds: number[]) {
     queryKey: ["merged-cards", ids],
     queryFn: () => api<MergedCardList>(`/api/merged/cards?studies=${ids}`),
     enabled: studyIds.length > 0,
+  });
+}
+
+/** 小红书账号状态、今日额度、场景词表（设置页、发起研究页共用）。 */
+export function useXhsAccount() {
+  return useQuery({
+    queryKey: ["xhs-account"],
+    queryFn: () => api<XhsAccount>("/api/xhs/account"),
+  });
+}
+
+/** 车型搜索（v4.14）：输入停下就搜，换关键词时先留着上一次的结果，不闪。 */
+export function useVehicleSearch(q: string) {
+  return useQuery({
+    queryKey: ["vehicle-search", q],
+    queryFn: () => api<VehicleSearch>(`/api/vehicles/search?${new URLSearchParams({ q })}`),
+    enabled: q.length > 0,
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+}
+
+/** 研究记录搜索（v4.14）：返回对上的研究 id。 */
+export function useStudySearch(q: string) {
+  return useQuery({
+    queryKey: ["study-search", q],
+    queryFn: () => api<{ ids: number[]; total: number }>(`/api/studies/search?${new URLSearchParams({ q })}`),
+    enabled: q.length > 0,
+    placeholderData: keepPreviousData,
   });
 }

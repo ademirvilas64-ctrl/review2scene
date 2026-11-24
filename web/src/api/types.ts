@@ -64,6 +64,8 @@ export interface CardFace {
   relation_refs: RelationRef[];
   issue_count: number;
   vehicles: VehicleCount[];
+  /** 来源构成（v4.13）：各平台的车主数 */
+  sources?: PlatformCount[];
   /** 所属研究（合并查看时用来写来源行；单个研究的列表里也带） */
   study_id?: number;
   study_short?: string;
@@ -201,6 +203,7 @@ export interface CardDetail {
   nodes: CardNode[];
   missing_roles: string[];
   vehicles: VehicleCount[];
+  sources: PlatformCount[];
   review_count: number;
   owner_count: number;
   counter_count: number;
@@ -210,8 +213,29 @@ export interface CardDetail {
   relation: Relation;
   relation_refs: RelationRef[];
   issues: string[];
+  /** 用户原声（v4.14）：和导出的典型原声同一套挑法；默认露出支持 2 条、反向 1 条，其余是「再看」的 */
+  voices: { support: Voice[]; counter: Voice[] };
   prev: NeighborCard | null;
   next: NeighborCard | null;
+}
+
+/** 一条用户原声：车主原话的逐字片段，marks 是片段里命中处的 UTF-16 位置 */
+export interface Voice {
+  review_id: number;
+  text: string;
+  lead: boolean;
+  tail: boolean;
+  marks: Mark[];
+  hits: { key: string; role: string; label: string }[];
+  section: string;
+  score: number | null;
+  vehicle: string;
+  spec: string | null;
+  date: string | null;
+  platform: string;
+  platform_key: string;
+  title: string | null;
+  url: string;
 }
 
 export interface Mark {
@@ -230,6 +254,9 @@ export interface EvidenceItem {
   date: string | null;
   nickname: string;
   platform: string;
+  platform_key: string;
+  /** 小红书笔记的标题；汽车之家为空 */
+  title: string | null;
   url: string;
   hit_count: number;
   hits: { key: string; role: string; label: string }[];
@@ -273,6 +300,10 @@ export interface ReviewDetail {
   date: string | null;
   nickname: string;
   platform: string;
+  platform_key: string;
+  /** 小红书笔记的标题和抓取时间（v4.13） */
+  title: string | null;
+  fetched_at: string | null;
   url: string;
   is_auth: boolean | null;
   distance: string | null;
@@ -454,4 +485,54 @@ export interface CandidatePage {
   limit: number;
   sort: string;
   desc: boolean;
+}
+
+/** 小红书（PLAN §5.2 v4.13）：账号状态、今日用量、场景词表（app/api/xhs.py）。 */
+export type XhsState = "unbound" | "ok" | "expired" | "blocked";
+
+export interface XhsAccount {
+  configured: boolean;
+  state: XhsState;
+  state_label: string;
+  reason: string | null;
+  username: string | null;
+  checked_at: string | null;
+  searches_today: number;
+  details_today: number;
+  daily_cap: number;
+  remaining: number;
+  scene_words: string[];
+  max_notes_per_vehicle: number;
+}
+
+/** 卡的来源构成：各平台的车主数。 */
+export interface PlatformCount {
+  platform: string;
+  name: string;
+  owners: number;
+}
+
+/** 车型搜索（PLAN §5.1 v4.14） */
+export interface VehicleHit {
+  seriesid: number;
+  seriesname: string;
+  brand: string;
+  on_sale: boolean;
+  /** exact 完全匹配 | brand 品牌 | prefix 前缀 | contains 包含 | pinyin 同音 | alias 别名 | autohome 汽车之家搜索 */
+  match?: string;
+  /** 同音、别名、汽车之家搜索命中的，写一句为什么会出来 */
+  reason?: string;
+  /** 汽车之家上的口碑总数；没研究过、一周内也没查过的为空 */
+  review_count: number | null;
+  count_fresh: boolean;
+  studied: boolean;
+}
+
+export interface VehicleSearch {
+  query: string;
+  items: VehicleHit[];
+  total: number;
+  suggestions: VehicleHit[];
+  source: "catalog" | "autohome";
+  catalog_size: number;
 }

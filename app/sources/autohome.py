@@ -27,6 +27,9 @@ UA = (
 SEARCH_URL = "https://sou.api.autohome.com.cn/v1/search"
 LIST_URL = "https://koubeiipv6.app.autohome.com.cn/pc/series/list"
 DETAIL_URL = "https://k.autohome.com.cn/detail/view_{show_id}.html"
+# 车型库（v4.14）：汽车之家车型对比页加载的公开文件，一次带出全部品牌、厂商、车系（GBK 编码的 JS）
+CATALOG_URL = "https://car.autohome.com.cn/javascript/NewSpecCompare.js"
+STOPPED_SUFFIX = "(停售)"
 
 # 识别验证码 / 拦截页的关键词
 BLOCK_SIGNALS = ["safety.autohome.com.cn", "验证码", "captcha"]
@@ -70,7 +73,7 @@ class AutohomeClient:
 
     # ── GET 封装（重试 + 拦截检测） ────────────────────────────────────────
 
-    async def _get(self, url: str, *, params: dict | None = None, referer: str) -> tuple[int, str]:
+    async def _request(self, url: str, *, params: dict | None = None, referer: str) -> httpx.Response:
         assert self._client is not None
         last_err: Exception = RuntimeError("未请求")
         for attempt in range(self.max_retries):
@@ -82,16 +85,37 @@ class AutohomeClient:
                 last_err = exc
                 logger.warning("请求失败（第 %d 次）：%s", attempt + 1, exc)
                 continue
-            text = resp.text
-            if resp.status_code in (403, 429) or any(s in text[:3000] for s in BLOCK_SIGNALS):
+            head = resp.text[:3000]
+            if resp.status_code in (403, 429) or any(s in head for s in BLOCK_SIGNALS) \
+                    or "safety.autohome.com.cn" in str(resp.url):
                 raise AutohomeBlocked(
                     f"HTTP {resp.status_code}，疑似被汽车之家风控拦截，已暂停采集"
                 )
             if resp.status_code >= 500:
                 last_err = RuntimeError(f"HTTP {resp.status_code}")
                 continue
-            return resp.status_code, text
+            return resp
         raise last_err
+
+    async def _get(self, url: str, *, params: dict | None = None, referer: str) -> tuple[int, str]:
+        resp = await self._request(url, params=params, referer=referer)
+        return resp.status_code, resp.text
+
+    # ── 车型库（v4.14）─────────────────────────────────────────────────────
+
+    async def fetch_catalog(self) -> list[dict[str, Any]]:
+        """取汽车之家车型库：全部品牌和车系，一次请求（PLAN §5.1 v4.14）。"""
+        resp = await self._request(CATALOG_URL, referer="https://www.autohome.com.cn/")
+        if resp.status_code != 200:
+            raise RuntimeError(f"车型库返回 HTTP {resp.status_code}")
+        rows = parse_catalog(resp.content)
+        logger.info("车型库：%d 款车系", len(rows))
+        return rows
+
+    async def series_review_count(self, series_id: int) -> int:
+        """这款车在汽车之家上的口碑总数（口碑列表第 1 页的 rowcount）。"""
+        result = await self.fetch_review_list_page(series_id, 1)
+        return int(result.get("rowcount") or 0)
 
     # ── 车系搜索 ───────────────────────────────────────────────────────────
 
@@ -252,6 +276,44 @@ def parse_sections(html: str) -> list[dict[str, Any]]:
                 "note": _plain(head_m.group("head")) if head_m else None,
             })
     return sections
+
+
+# ── 车型库解析（v4.14）─────────────────────────────────────────────────────────
+
+_CATALOG_RE = re.compile(r"=\s*(\[.*\])\s*;?\s*$", re.S)
+
+
+def parse_catalog(raw: bytes) -> list[dict[str, Any]]:
+    """解析车型库文件：`var listCompare$100=[{I 品牌编号, N 品牌, List:[{I 厂商编号, N 厂商, List:[{I, N}]}]}]`。
+
+    返回 [{seriesid, name, brand, brand_id, factory, on_sale}]；车系名带「(停售)」的去掉后缀、记成停售。
+    同一车系出现在两个厂商下时只留第一次。"""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("gbk", errors="replace")
+    m = _CATALOG_RE.search(text)
+    if not m:
+        raise ValueError("车型库文件格式变了：找不到车系列表")
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for brand in json.loads(m.group(1)):
+        for factory in brand.get("List") or []:
+            for series in factory.get("List") or []:
+                sid, name = series.get("I"), str(series.get("N") or "").strip()
+                if not isinstance(sid, int) or sid <= 0 or not name or sid in seen:
+                    continue
+                seen.add(sid)
+                stopped = name.endswith(STOPPED_SUFFIX)
+                rows.append({
+                    "seriesid": sid,
+                    "name": name[: -len(STOPPED_SUFFIX)].strip() if stopped else name,
+                    "brand": str(brand.get("N") or "").strip(),
+                    "brand_id": brand.get("I"),
+                    "factory": str(factory.get("N") or "").strip(),
+                    "on_sale": not stopped,
+                })
+    return rows
 
 
 # ── 便利函数（供 stages 里使用）─────────────────────────────────────────────

@@ -22,6 +22,8 @@ function int(value: string | null): number | null {
 }
 
 /** studies=4,6,8：去重、保持顺序，乱填的丢掉。 */
+import { type PlatformFilter } from "./platforms";
+
 export function idList(value: string | null): number[] {
   const ids = (value ?? "").split(",").map((x) => int(x.trim())).filter((v): v is number => v !== null);
   return [...new Set(ids)];
@@ -77,11 +79,13 @@ export interface ListState {
   studies: number[];
   /** 合并查看：只看其中某几个研究；空 = 全部 */
   study: number[];
+  /** 平台（v4.13）：有小红书证据的卡 / 只有汽车之家证据的卡 */
+  plat: PlatformFilter | null;
 }
 
 export const DEFAULT_LIST: ListState = {
   polarity: null, relation: null, veh: [], group: DEFAULT_GROUP, theme: null, need: null,
-  marked: null, studies: [], study: [],
+  marked: null, studies: [], study: [], plat: null,
 };
 const POLARITIES = ["好评", "值得分享", "不满", "不及预期", "正向", "负向"];
 const RELATIONS = ["新卡", "有相关", "补证据"];
@@ -92,6 +96,7 @@ export function parseList(sp: URLSearchParams): ListState {
   const relation = sp.get("rel");
   const marked = sp.get("mark");
   const studies = idList(sp.get("studies"));
+  const plat = sp.get("plat");
   return {
     polarity: polarity && POLARITIES.includes(polarity) ? polarity : null,
     relation: relation && RELATIONS.includes(relation) ? relation : null,
@@ -102,6 +107,7 @@ export function parseList(sp: URLSearchParams): ListState {
     marked: marked === "marked" || marked === "unmarked" ? marked : null,
     studies,
     study: sp.getAll("st").map(int).filter((v): v is number => v !== null && studies.includes(v)),
+    plat: plat === "xhs" || plat === "ah" ? plat : null,
   };
 }
 
@@ -116,6 +122,7 @@ export function listSearch(state: ListState): string {
   if (state.theme) sp.set("theme", state.theme);
   if (state.need) sp.set("need", state.need);
   if (state.marked) sp.set("mark", state.marked);
+  if (state.plat) sp.set("plat", state.plat);
   const s = sp.toString();
   return s ? `?${s}` : "";
 }

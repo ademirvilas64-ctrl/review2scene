@@ -4,7 +4,7 @@ import type { EvidenceItem } from "../../api/types";
 import Highlighter, { ROLE_CLASS, type HlSpan } from "./Highlighter";
 
 /**
- * 口碑列表（PLAN §7.5 左栏）：车型、款型、日期、脱敏昵称、平台；命中句及前后约 30 字，命中处高亮；
+ * 口碑列表（PLAN §7.5 左栏）：平台标记、车型、款型、日期、脱敏昵称；命中句及前后约 30 字，命中处高亮；
  * 最后是这条口碑命中的拆招标签。用虚拟滚动，上百条也流畅；滚到底自动加载下一页。
  */
 function Row({ item, selected, active, counter, onSelect }: {
@@ -23,10 +23,11 @@ function Row({ item, selected, active, counter, onSelect }: {
   return (
     <button type="button" className={`ev-row${selected ? " selected" : ""}`} onClick={onSelect} aria-selected={selected}>
       <span className="ev-row-head">
-        <b>{item.vehicle}</b> {item.spec}
+        <span className={`tag platform-tag platform-${item.platform_key}`}>{item.platform}</span>{" "}
+        <b>{item.vehicle}</b> {item.spec || (item.platform_key === "xiaohongshu" ? "款型不详" : "")}
       </span>
       <span className="meta">
-        {item.date ?? "日期不详"} · {item.nickname} · {item.platform}
+        {item.date ?? "日期不详"} · {item.nickname}
         {item.snippet.section ? ` · ${item.snippet.section}${item.snippet.score ? ` ${item.snippet.score} 分` : ""}` : ""}
       </span>
       <span className="ev-snippet">

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { usePrefetchEvidence, useCard, useStudyMarks } from "../../api/queries";
@@ -6,13 +6,15 @@ import type { CardDetail } from "../../api/types";
 import CardFields from "../../components/detail/CardFields";
 import BreakdownChain from "../../components/detail/BreakdownChain";
 import SourceBars from "../../components/detail/SourceBars";
+import SummaryBar from "../../components/detail/SummaryBar";
 import PolarityBadge from "../../components/card/PolarityBadge";
 import RelationBadge from "../../components/card/RelationBadge";
-import VehicleTags from "../../components/card/VehicleTags";
 import EvidencePanel from "../../components/evidence/EvidencePanel";
 import MarkButton from "../../components/marks/MarkButton";
 import { GENERAL_SCENE } from "../../lib/grouping";
 import { isTyping } from "../../lib/keys";
+import { rememberLastCard } from "../../lib/scrollMemory";
+import { sourcesText } from "../../lib/platforms";
 import { DEFAULT_DETAIL, detailSearch, parseDetail, type DetailState } from "../../lib/urlState";
 
 /**
@@ -27,7 +29,7 @@ function SceneBlock({ card, onPick }: { card: CardDetail; onPick: (review: numbe
   // v4.10 前按场景单元出的卡没有场景说明，不显示这一块
   if (!basis.length && !scattered.length && !(general && note.no_scene !== undefined)) return null;
   return (
-    <div className="side-block">
+    <div className="side-block" id="scene-basis">
       <span className="cf-label">{general ? "场景说明" : "场景依据"}</span>
       {general && note.no_scene !== undefined && (
         <p className="side-text">
@@ -63,7 +65,7 @@ function SceneBlock({ card, onPick }: { card: CardDetail; onPick: (review: numbe
 }
 
 /**
- * 场景卡详情（PLAN §7.4）：顶部主按钮"N 条口碑指向这张卡"一键切到口碑原文；
+ * 场景卡详情（PLAN §7.4）：标题下是概要条（用车场景、角色 / 位置、需求类别、证据，v4.14），「看全部原文」一键切到口碑原文；
  * 左栏拆招链、来源分布、反向声音、与场景库关系；右侧"场景卡 / 口碑原文"两个页签。
  * 卡片、页签、节点、车型、口碑都写进链接，可以直接发给同事。
  * v4.12：标题旁是标记为入库候选的书签；从入库候选页、合并查看页点进来的，「返回」回到那一页。
@@ -78,12 +80,18 @@ export default function CardDetailPage() {
   const { data: card, isLoading, error } = useCard(cardNo);
   usePrefetchEvidence(cardNo);
   const [hoverKeys, setHoverKeys] = useState<string[]>([]);
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const { data: marks } = useStudyMarks([studyId]);
   const location = useLocation();
   // 从哪个列表点进来的（入库候选、合并查看、带筛选的场景卡列表）；直接打开链接时回这个研究的场景卡列表
   const back = (location.state as { from?: string } | null)?.from;
   const linkState = back ? { from: back } : undefined;
   const listUrl = back ?? `/studies/${studyId}/cards`;
+  // 返回列表时回到原来的位置；翻过上一张 / 下一张的，停在最后看的这张（v4.14）
+  const backState = { restoreScroll: true };
+  useEffect(() => {
+    if (cardNo) rememberLastCard(listUrl, cardNo);
+  }, [listUrl, cardNo]);
 
   const search = sp.toString();
   const setState = useCallback(
@@ -96,7 +104,7 @@ export default function CardDetailPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isTyping(e)) navigate(listUrl);
+      if (e.key === "Escape" && !isTyping(e)) navigate(listUrl, { state: backState });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -107,25 +115,27 @@ export default function CardDetailPage() {
     return (
       <main className="page">
         <div className="error-box">{error ? (error as Error).message : "场景卡不存在"}</div>
-        <p><Link to={listUrl}>← 回到场景卡列表</Link></p>
+        <p><Link to={listUrl} state={backState}>← 回到场景卡列表</Link></p>
       </main>
     );
   }
 
-  const f = card.fields;
   const openEvidence = (patch: Partial<DetailState> = {}) =>
     setState({ tab: "evidence", view: "support", node: null, veh: null, review: null, ...patch });
   const cardLink = (no: string) => `/studies/${studyId}/cards/${encodeURIComponent(no)}`;
-  const product = f.type === "产品" ? `产品：${f.productSubcategory}` : `概念：${f.productSubcategory}`;
-  const period = card.first_post && card.last_post
-    ? `${card.first_post.slice(0, 7)} ~ ${card.last_post.slice(0, 7)}`
-    : "";
+  const showBasis = () => {
+    const el = document.getElementById("scene-basis");
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    el?.classList.remove("flash");
+    void el?.offsetWidth;
+    el?.classList.add("flash");
+  };
 
   return (
     <main className={`detail dir-${card.direction === "正向" ? "pos" : "neg"}`}>
       <header className="detail-head">
         <div className="detail-title-row">
-          <Link to={listUrl} className="back"><ChevronLeft size={16} aria-hidden="true" />返回</Link>
+          <Link to={listUrl} state={backState} className="back"><ChevronLeft size={16} aria-hidden="true" />返回</Link>
           <PolarityBadge polarity={card.polarity} direction={card.direction} />
           <h1>{card.story.title}</h1>
           <MarkButton cardId={card.id} mark={marks?.marks.find((m) => m.card_id === card.id)} showLabel />
@@ -140,25 +150,38 @@ export default function CardDetailPage() {
               {card.next.short}<ChevronRight size={14} aria-hidden="true" />
             </Link>
           )}
-          <Link to={listUrl} className="close" aria-label="关闭"><X size={18} /></Link>
+          <Link to={listUrl} state={backState} className="close" aria-label="关闭"><X size={18} /></Link>
         </div>
+        <SummaryBar
+          card={card}
+          onBasis={showBasis}
+          onEvidence={() => openEvidence()}
+          onCounter={() => openEvidence({ view: "counter" })}
+          onVehicle={(sid) => openEvidence({ veh: sid })}
+        />
         <p className="meta detail-meta">
-          NO.{card.short} · {card.no} · {card.scene}
-          {f.subScene ? ` › ${f.subScene} › ${f.stage}` : ""}
-          {card.no_scene ? "（场景未说明）" : ""} ·{" "}
-          {f.valueTheme} · <span className="tag tag-blue">{product}</span> · 主题「{card.theme}」
-          {card.point && ` · 要点「${card.point}」`}
-        </p>
-        <div className="detail-source">
-          <span className="cf-label">来源车型</span>
-          <VehicleTags vehicles={card.vehicles} limit={8} onPick={(sid) => openEvidence({ veh: sid })} />
+          <span>
+            {card.no} · 主题「{card.theme}」{card.point && ` · 要点「${card.point}」`}
+            {sourcesText(card.sources) && ` · ${sourcesText(card.sources)}`} · 与场景库：
+            <RelationBadge relation={card.relation} refs={card.relation_refs} />
+          </span>
           <span className="spacer" />
-          <button onClick={() => openEvidence()}>{card.review_count} 条口碑指向这张卡 →</button>
-        </div>
-        <p className="meta">
-          {card.owner_count} 位车主{card.owner_count === 1 ? "（孤证）" : ""} · {card.vehicles.length} 款车型
-          {period && ` · ${period}`} · 与场景库：<RelationBadge relation={card.relation} refs={card.relation_refs} />
+          {card.issues.length > 0 && (
+            <button type="button" className="chain-link issues-toggle" aria-expanded={issuesOpen} onClick={() => setIssuesOpen(!issuesOpen)}>
+              <AlertTriangle size={13} aria-hidden="true" /> 校验有 {card.issues.length} 项未通过
+              <ChevronDown size={13} aria-hidden="true" className={issuesOpen ? "flip" : ""} />
+            </button>
+          )}
         </p>
+        {issuesOpen && (
+          <div className="warn-box detail-issues">
+            <ul>
+              {card.issues.map((i) => (
+                <li key={i}>{i}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </header>
 
       <div className="detail-body">
@@ -262,7 +285,13 @@ export default function CardDetailPage() {
             </button>
           </div>
           {state.tab === "card" ? (
-            <CardFields card={card} onHover={setHoverKeys} onPickNode={(key) => openEvidence({ node: key })} />
+            <CardFields
+              card={card}
+              onHover={setHoverKeys}
+              onPickNode={(key) => openEvidence({ node: key })}
+              onOpenVoice={(view, review) => openEvidence({ view, review })}
+              onAllEvidence={() => openEvidence()}
+            />
           ) : (
             <EvidencePanel card={card} studyId={studyId} state={state} setState={setState} />
           )}

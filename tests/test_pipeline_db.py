@@ -278,6 +278,17 @@ def test_pipeline_quotes_and_highlights(pipeline):
         detail = client.get(f"/api/cards/{card['no']}").json()
         assert detail["nodes"][0]["key"] in ("ctx", "exp")
         assert all(set(p["refs"]) <= {n["key"] for n in detail["nodes"]} for p in detail["story"]["paragraphs"])
+        # 用户原声（v4.14）：片段是原文逐字子串，高亮位置按浏览器的切法切出来就是引文；不带昵称
+        for kind in ("support", "counter"):
+            for voice in detail["voices"][kind]:
+                review = client.get(f"/api/reviews/{voice['review_id']}", params={"card": card["no"]}).json()
+                assert any(voice["text"] in s["text"] for s in review["sections"])
+                assert voice["marks"]
+                for mark in voice["marks"]:
+                    assert js_slice(voice["text"], mark["start"], mark["end"]) in quotes
+                    checked += 1
+        assert len(detail["voices"]["counter"]) <= 3 and "千纸鹤飞飞0" not in json.dumps(detail["voices"], ensure_ascii=False)
+        assert len({v["review_id"] for v in detail["voices"]["support"]}) == len(detail["voices"]["support"])
         for view in ("support", "counter"):
             ev = client.get(f"/api/cards/{card['no']}/evidence", params={"view": view}).json()
             for item in ev["items"]:

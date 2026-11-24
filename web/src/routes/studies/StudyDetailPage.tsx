@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import type { StageNotes } from "../../api/types";
 import StudyTabs from "../../components/StudyTabs";
 import { parseTerms, splitByTerms } from "../../lib/terms";
+import { XhsNoteList, XhsProgressBlock, type XhsProgress } from "./XhsStudyPanel";
 
 type Progress = {
   id: number;
@@ -24,6 +25,8 @@ type Progress = {
   notes: StageNotes;
   tasks: Record<string, Record<string, number>>;
   failures: { task: string; error: string }[];
+  sources: string[];
+  xhs: XhsProgress | null;
 };
 
 type Experience = {
@@ -32,7 +35,8 @@ type Experience = {
   spec_name: string | null;
   syear: number | null;
   post_time: string | null;
-  autohome_url: string;
+  platform: string;
+  url: string;
   polarity: string;
   touchpoint: string;
   share_signal?: string;
@@ -45,8 +49,9 @@ const POLARITY_OPTIONS = ["全部", "好评", "值得分享", "不满", "不及�
 const LIMIT = 50;
 const STAGE_CLASS: Record<string, string> = { 等待: "wait", 进行中: "run", 完成: "done", 失败: "fail" };
 
-const STAGES: { label: string; types: string[] }[] = [
+const STAGES: { label: string; types: string[]; xhs?: boolean }[] = [
   { label: "抓取口碑", types: ["fetch_list", "fetch_detail"] },
+  { label: "小红书笔记", types: ["xhs_search", "xhs_detail", "xhs_screen"], xhs: true },
   { label: "抽取体验", types: ["extract"] },
   { label: "主题与用车场景", types: ["theme_cell"] },
   { label: "要点归并", types: ["points"] },
@@ -175,8 +180,8 @@ function ExperienceList({ studyId }: { studyId: number }) {
               {exp.share_signal && exp.share_signal !== "无" && <span className="tag">{exp.share_signal}</span>}
               <span className="spacer" />
               <span className="meta">
-                {exp.spec_name} · {exp.post_time ?? ""}{" "}
-                <a href={exp.autohome_url} target="_blank" rel="noopener noreferrer">原文↗</a>
+                {exp.platform} · {exp.spec_name || "款型不详"} · {exp.post_time ?? ""}{" "}
+                <a href={exp.url} target="_blank" rel="noopener noreferrer">原文↗</a>
               </span>
             </div>
             <ol className="exp-nodes">
@@ -238,7 +243,7 @@ export default function StudyDetailPage() {
               {p.status === "running" ? " · 每 3 秒刷新" : ""}
             </p>
             <ol className="stages">
-              {STAGES.map((s) => {
+              {STAGES.filter((s) => !s.xhs || p.xhs).map((s) => {
                 const st = stageOf(p.tasks, s.types);
                 return (
                   <li key={s.label} className={`stage stage-${STAGE_CLASS[st.label]}`}>
@@ -314,6 +319,9 @@ export default function StudyDetailPage() {
               </details>
             )}
           </section>
+
+          {p.xhs && <XhsProgressBlock xhs={p.xhs} running={p.status === "running" || p.status === "pending"} />}
+          {p.xhs && <XhsNoteList studyId={studyId} running={p.status === "running" || p.status === "pending"} />}
 
           <ExperienceList studyId={studyId} />
         </>

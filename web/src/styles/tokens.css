@@ -19,6 +19,8 @@
   --tag-blue-bg: #f2f5fa;
   --tag-blue-border: #dfe3f2;
   --tag-blue-fg: #273cd9;
+  --tag-xhs-bg: #fdf0f1;
+  --tag-xhs-fg: #c2273a;
 
   /* 字体与字号 */
   --font-sans: "SF Pro Text", "SF Pro Display", MiSans, -apple-system, "PingFang SC", sans-serif;

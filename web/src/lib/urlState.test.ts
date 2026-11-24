@@ -36,6 +36,8 @@ describe("卡片列表的链接状态能完整恢复", () => {
     { ...DEFAULT_LIST, group: "value", need: "便利效率" },
     { ...DEFAULT_LIST, marked: "marked" },
     { ...DEFAULT_LIST, studies: [4, 6, 8], study: [6], marked: "unmarked", group: "vehicle" },
+    { ...DEFAULT_LIST, plat: "xhs" },
+    { ...DEFAULT_LIST, plat: "ah", polarity: "不满" },
   ];
   for (const s of states) {
     it(listSearch(s) || "（默认）", () => {

@@ -59,3 +59,32 @@ export function useCollapsed(studyId: number | string, group: string) {
     expandAll: () => set(new Set()),
   };
 }
+
+/** 记在本标签页里的一个值（合并查看「再显示 60 张」展开到哪了，v4.14）：进详情再返回时还在。 */
+function readSession<T>(key: string, fallback: T): T {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw === null ? fallback : (JSON.parse(raw) as T);
+  } catch {
+    return fallback;
+  }
+}
+
+export function useSessionValue<T>(key: string, fallback: T): [T, (next: T) => void] {
+  const [state, setState] = useState(() => ({ key, value: readSession(key, fallback) }));
+  // 换了键（换了一组研究）就读那个键自己的记录
+  const value = state.key === key ? state.value : readSession(key, fallback);
+  if (state.key !== key) setState({ key, value });
+  const set = useCallback(
+    (next: T) => {
+      try {
+        sessionStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        // 存不了就只在本页有效
+      }
+      setState({ key, value: next });
+    },
+    [key],
+  );
+  return [value, set];
+}

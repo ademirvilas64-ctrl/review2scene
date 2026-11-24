@@ -60,7 +60,7 @@ export default function EvidencePanel({
             className={counter ? "" : "on"}
             onClick={() => setState({ view: "support", node: null, review: null })}
           >
-            支撑 {card.review_count}
+            支持 {card.review_count}
           </button>
           <button
             className={counter ? "on" : ""}

@@ -15,7 +15,7 @@ from fastapi.responses import Response
 
 from app.api.common import PLATFORM_NAMES, mask_nickname, resolve_card, short_label
 from app.db import aconnect
-from app.export import review_url, to_csv
+from app.export import load_platform_owners, load_voices, review_url, to_csv
 from app.scenes import basis_label, group_scene, no_scene, scene_text
 from app.marks import card_kind
 from app.stages.quotes import ROLE_PRIORITY, snippet
@@ -25,6 +25,7 @@ router = APIRouter()
 
 ROLES = ("情境", "触点", "体验", "原因", "影响", "对照", "应对")
 PAGE_SIZE = 50
+VOICES_SUPPORT, VOICES_COUNTER = 5, 3  # 用户原声：默认露出 2 + 1 条，「再看」再多 3 + 2 条
 
 
 @router.get("/{key}")
@@ -60,6 +61,7 @@ async def card_detail(key: str) -> dict[str, Any]:
             (ref["id"],),
         )
         vehicles = [{"series_id": a, "name": b, "reviews": c, "owners": d} for a, b, c, d in await cur.fetchall()]
+        sources = (await load_platform_owners(conn, [ref["id"]])).get(ref["id"], [])
         cur = await conn.execute(
             "SELECT para_no, node_keys FROM story_refs WHERE card_id=%s ORDER BY para_no", (ref["id"],),
         )
@@ -88,6 +90,8 @@ async def card_detail(key: str) -> dict[str, Any]:
             {"no": a, "short": short_label(b), "title": t, "scene": scene_text(m, sub, st), "owners": n}
             for a, b, t, m, sub, st, n in await cur.fetchall()
         ]
+        # 用户原声（v4.14）：和导出的典型原声同一套挑法，多取几条给「再看」
+        voices = (await load_voices(conn, [ref["id"]], support=VOICES_SUPPORT, counter=VOICES_COUNTER)).get(ref["id"], {})
 
     (card_no, short_no, study_id, study_short, theme, polarity, direction, aspect, market, positioning, main_scene,
      sub_scene, stage, main_role, main_seat, other_roles, other_seats, story, pain, insight, feature_logic, title,
@@ -126,13 +130,38 @@ async def card_detail(key: str) -> dict[str, Any]:
         "nodes": nodes,
         "missing_roles": [role for role in ROLES if not any(n["role"] == role for n in nodes)],
         "vehicles": vehicles,
+        "sources": sources,  # 来源构成（v4.13）：汽车之家几位、小红书几位
         "review_count": review_count, "owner_count": owner_count, "counter_count": counter_count,
         "no_scene_count": no_scene_count,
         "first_post": first_post, "last_post": last_post,
         "relation": relation, "relation_refs": relation_refs or [],
         "issues": issues or [],
+        "voices": {kind: [_voice(v, nodes) for v in voices.get(kind, [])] for kind in ("support", "counter")},
         "prev": neighbor(siblings[index - 1]) if index > 0 else None,
         "next": neighbor(siblings[index + 1]) if index + 1 < len(siblings) else None,
+    }
+
+
+def _voice(v: dict[str, Any], nodes: list[dict[str, Any]]) -> dict[str, Any]:
+    """详情页的一条用户原声：逐字片段、命中处（UTF-16）、命中这张卡的哪几个环节、出处。不带昵称。"""
+    labels = {n["key"]: n for n in nodes}
+    order = [n["key"] for n in nodes]
+    label = lambda k: "反向" if k == "counter" else labels.get(k, {}).get("label", k)  # noqa: E731
+    return {
+        "review_id": v["review_id"], "text": v["text"], "lead": v["lead"], "tail": v["tail"],
+        # 同一句被几个节点引用时（反向声音都叫 counter），起止相同的只留一个
+        "marks": [
+            {**m, "label": label(m["key"])}
+            for i, m in enumerate(v["marks"])
+            if (m["start"], m["end"], m["key"]) not in {(x["start"], x["end"], x["key"]) for x in v["marks"][:i]}
+        ],
+        "hits": [
+            {"key": k, "role": labels.get(k, {}).get("role", ""), "label": label(k)}
+            for k in sorted(v["keys"], key=lambda k: order.index(k) if k in order else 99) if k != "counter"
+        ],
+        "section": v["section"], "score": v["score"], "vehicle": v["vehicle"], "spec": v["spec"] or None,
+        "date": v["date"] or None, "platform": PLATFORM_NAMES.get(v["platform"], v["platform"]),
+        "platform_key": v["platform"], "title": v["title"] or None, "url": v["url"],
     }
 
 
@@ -212,7 +241,9 @@ async def card_evidence(
         page = selected[cursor: cursor + limit]
 
         cur = await conn.execute(
-            "SELECT id, spec_name, post_time, username, platform, show_id FROM reviews WHERE id = ANY(%s)", (page,),
+            "SELECT id, spec_name, post_time, username, platform, show_id, xhs_token, title FROM reviews "
+            "WHERE id = ANY(%s)",
+            (page,),
         )
         meta = {r[0]: r[1:] for r in await cur.fetchall()}
         cur = await conn.execute(
@@ -230,13 +261,14 @@ async def card_evidence(
         for m in snip["marks"]:
             m["role"] = role_of.get(m["key"], "")
             m["label"] = labels.get(m["key"], {}).get("label", "")
-        spec, posted, username, platform, show_id = meta[rid]
+        spec, posted, username, platform, show_id, xhs_token, note_title = meta[rid]
         keys = sorted({h["key"] for h in hits[rid]}, key=lambda k: list(labels).index(k) if k in labels else 99)
         items.append({
             "review_id": rid,
             "vehicle": series_of[rid][1], "series_id": series_of[rid][0],
             "spec": spec, "date": posted, "nickname": mask_nickname(username),
-            "platform": PLATFORM_NAMES.get(platform, platform), "url": review_url(platform, show_id),
+            "platform": PLATFORM_NAMES.get(platform, platform), "platform_key": platform,
+            "url": review_url(platform, show_id, xhs_token), "title": note_title,
             "hit_count": len(hits[rid]),
             "hits": [{"key": k, **labels.get(k, {"role": "", "label": k})} for k in keys],
             "snippet": {"section": sec["name"], "score": sec["score"], **snip},
@@ -266,7 +298,7 @@ async def card_evidence_csv(key: str, nickname: bool = False) -> Response:
         cur = await conn.execute(
             """
             SELECT ce.kind, ce.node_key, cn.label, cn.text, en.role, s.name, r.spec_name, r.post_time,
-                   rs.name, en.quote, r.platform, r.show_id, r.username, cn.sort_order
+                   rs.name, en.quote, r.platform, r.show_id, r.username, cn.sort_order, r.xhs_token
             FROM card_evidence ce
             JOIN experience_nodes en ON en.id = ce.experience_node_id
             JOIN reviews r ON r.id = ce.review_id
@@ -279,15 +311,17 @@ async def card_evidence_csv(key: str, nickname: bool = False) -> Response:
             (ref["id"],),
         )
         rows = await cur.fetchall()
-    headers = ["卡片编号", "种类", "拆招节点", "节点结论", "车型", "款型", "发布时间", "分段", "引文", "原文链接"]
+    headers = ["卡片编号", "种类", "拆招节点", "节点结论", "车型", "款型", "发布时间", "分段", "引文", "来源平台", "原文链接"]
     if nickname:
         headers.append("车主昵称")
     out = []
-    for kind, _key, label, text, role, series, spec, posted, section, quote, platform, show_id, username, _ in rows:
+    for (kind, _key, label, text, role, series, spec, posted, section, quote, platform, show_id, username, _,
+         token) in rows:
         row = [
             ref["no"], "支撑" if kind == "support" else "反向声音",
             label if kind == "support" else f"反向（{role}）", text if kind == "support" else "",
-            series, spec or "", str(posted or ""), section or "", quote, review_url(platform, show_id),
+            series, spec or "", str(posted or ""), section or "", quote, PLATFORM_NAMES.get(platform, platform),
+            review_url(platform, show_id, token),
         ]
         if nickname:
             row.append(username or "")

@@ -18,7 +18,11 @@ export default function Legend({ counter }: { counter: boolean }) {
           {label}
         </span>
       ))}
-      {counter && <span className="meta">反向声音用与卡片相反的方向色</span>}
+      <span className="meta">
+        {counter
+          ? "反向：同一主题下评价方向相反的说法，用来看这件事有没有争议；用与卡片相反的方向色。"
+          : "支持：车主说的就是这张卡里的体验。"}
+      </span>
       <span className="spacer" />
       <span className="meta">
         <kbd>J</kbd>/<kbd>K</kbd> 上下条 · <kbd>N</kbd>/<kbd>P</kbd> 上下处

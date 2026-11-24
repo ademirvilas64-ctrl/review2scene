@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ExternalLink } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useReview } from "../../api/queries";
@@ -11,6 +11,8 @@ import Highlighter, { type HlSpan } from "./Highlighter";
  * 阅读器（PLAN §7.5 右栏）：按汽车之家原始分段展示，默认只显示命中的分段，可展开全文；
  * 命中句按节点角色高亮、起点带角标；上一处 / 下一处（N / P）在命中句之间跳；
  * "这条口碑还支撑"跳到其他卡并停在同一条口碑上；"汽车之家原文 ↗"跳回原帖。
+ * 小红书笔记（v4.13）：标题、正文两段全文展示，写抓取时间；链接打不开时提示在 App 里搜标题，标题可一键复制。
+ * 内容一律按纯文本渲染（Highlighter 只产出文本节点）。
  */
 export default function ReviewReader({
   reviewId,
@@ -26,11 +28,13 @@ export default function ReviewReader({
   const { data, isLoading, error } = useReview(reviewId, cardNo);
   const [expanded, setExpanded] = useState(false);
   const [current, setCurrent] = useState(0);
+  const [copied, setCopied] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setCurrent(0);
     setExpanded(false);
+    setCopied(false);
   }, [reviewId, active]);
 
   // 可跳转的命中处：选了拆招节点时只在该节点的句子之间跳
@@ -62,26 +66,44 @@ export default function ReviewReader({
     return () => window.removeEventListener("keydown", onKey);
   }, [targets.length]);
 
+  // 定位到当前这处命中。刚打开一条口碑（比如从「用户原声」跳过来，v4.14）时一下子跳过去：平滑滚动在页签切换的
+  // 同时开始会被打断、停在原地；N / P 在命中之间跳时才平滑滚动。
+  const positioned = useRef<number | null>(null);
   useEffect(() => {
     const el = bodyRef.current?.querySelector(`[data-hit="${current}"]`);
-    el?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [current, data, expanded]);
+    if (!el) return;
+    const first = positioned.current !== reviewId;
+    positioned.current = reviewId;
+    el.scrollIntoView({ block: "center", behavior: first ? "auto" : "smooth" });
+  }, [current, data, expanded, reviewId]);
 
   if (isLoading) return <p className="hint">正在打开原文…</p>;
   if (error || !data) return <div className="error-box">{error ? (error as Error).message : "没有找到这条口碑"}</div>;
 
+  const xhs = data.platform_key === "xiaohongshu";
   const hitSections = new Set(data.hits.map((h) => h.section));
-  const shown = expanded ? data.sections : data.sections.filter((s) => hitSections.has(s.seq));
+  const shown = expanded || xhs ? data.sections : data.sections.filter((s) => hitSections.has(s.seq));
   const hidden = data.sections.length - shown.length;
+
+  async function copyTitle() {
+    try {
+      await navigator.clipboard.writeText(data?.title ?? "");
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
 
   return (
     <article className="reader">
       <header className="reader-head">
         <div>
-          <b>{data.vehicle}</b> · {data.spec}
+          <span className={`tag platform-tag platform-${data.platform_key}`}>{data.platform}</span>{" "}
+          <b>{data.vehicle}</b> · {data.spec || (xhs ? "款型不详" : "")}
         </div>
         <div className="meta">
-          {data.date ?? "日期不详"} · {data.nickname} · {data.platform}
+          {data.date ?? "日期不详"} · {data.nickname}
+          {xhs && data.fetched_at ? ` · 抓取于 ${new Date(data.fetched_at).toLocaleString("zh-CN", { hour12: false })}` : ""}
           {data.is_auth ? " · 认证车主" : ""}
           {data.distance ? ` · 行驶 ${data.distance}` : ""} · 本卡命中 {data.hits.length} 处
         </div>
@@ -111,6 +133,16 @@ export default function ReviewReader({
             </a>
           )}
         </div>
+        {xhs && (
+          <div className="meta">
+            链接打不开时，可以在小红书 App 里搜标题找到这篇笔记；下面是抓取时的原文。
+            {data.title && (
+              <button type="button" className="secondary reader-copy" onClick={copyTitle}>
+                <Copy size={12} aria-hidden="true" /> {copied ? "已复制标题" : "复制标题"}
+              </button>
+            )}
+          </div>
+        )}
         {data.also_supports.length > 0 && (
           <div className="reader-also">
             这条口碑还支撑：

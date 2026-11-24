@@ -1,6 +1,7 @@
 import { Route, Routes } from "react-router";
 
 import MarkProvider from "./components/marks/MarkProvider";
+import ScrollManager from "./components/ScrollManager";
 import TopBar from "./components/TopBar";
 import Home from "./routes/Home";
 import NotFound from "./routes/NotFound";
@@ -18,6 +19,7 @@ import ThemesPage from "./routes/studies/ThemesPage";
 export default function App() {
   return (
     <MarkProvider>
+      <ScrollManager />
       <TopBar />
       <Routes>
         <Route path="/" element={<Home />} />

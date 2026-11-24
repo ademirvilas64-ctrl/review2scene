@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { useThemeDetail, useThemes } from "../../api/queries";
+import { useScrollMemory } from "../../lib/scrollMemory";
 import type { NeedRow, ThemePoint, ThemeRow } from "../../api/types";
 import StudyTabs from "../../components/StudyTabs";
 
@@ -169,6 +170,7 @@ export default function ThemesPage() {
   const category = sp.get("cat");
   const sort: Sort = sp.get("sort") === "neg" ? "neg" : "owners";
   const { data, isLoading, error } = useThemes(studyId);
+  useScrollMemory(Boolean(data));
   const [open, setOpen] = useState<Set<string>>(new Set());
 
   function update(patch: { cat?: string | null; sort?: Sort }) {

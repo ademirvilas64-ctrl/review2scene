@@ -1,11 +1,14 @@
-import { AlertTriangle, ChevronDown, ChevronRight, X } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { AlertTriangle, ChevronDown, ChevronRight, SlidersHorizontal, X } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import type {
   CardFace as Card, CardList, CardMark, Coverage, MergedStudy, StageNotes, StudyMarks,
 } from "../../api/types";
-import { useCollapsed } from "../../lib/collapse";
-import { groupCards, needOf, sceneText, type PointGroup } from "../../lib/grouping";
+import { useCollapsed, useSessionValue } from "../../lib/collapse";
+import { GENERAL_SCENE, groupCards, needOf, sceneText, type PointGroup } from "../../lib/grouping";
+import { hasXhs, matchesPlatform, PLATFORM_FILTERS } from "../../lib/platforms";
+import { usePref } from "../../lib/prefs";
+import { useScrollMemory } from "../../lib/scrollMemory";
 import { GROUPS, listSearch, parseList, type GroupBy, type ListState } from "../../lib/urlState";
 import { useMarkActions } from "../marks/MarkProvider";
 import CardFace from "./CardFace";
@@ -23,6 +26,7 @@ function matches(card: Card, s: ListState, marked: Map<number, CardMark>): boole
   if (s.need && needOf(card) !== s.need) return false;
   if (s.marked && marked.has(card.id) !== (s.marked === "marked")) return false;
   if (s.study.length && !s.study.includes(card.study_id ?? -1)) return false;
+  if (!matchesPlatform(card.sources, s.plat)) return false;
   return true;
 }
 
@@ -45,12 +49,42 @@ function Bars({ title, items, total, wide }: {
   );
 }
 
-function CoveragePanel({ coverage, notes }: { coverage: Coverage; notes: StageNotes }) {
+/** 分布图（PLAN §7.3 v4.14）：默认收成一行摘要，展开后同以前；展开没有记在这台浏览器上。 */
+function CoveragePanel({ coverage, notes, items }: { coverage: Coverage; notes: StageNotes; items: Card[] }) {
+  const [open, setOpen] = usePref("cards:coverage", false);
   const sectionTotal = coverage.section.reduce((s, d) => s + d.count, 0);
   const write = notes.write_card;
   const theme = notes.theme_cell;
+  const general = items.filter((c) => c.scene === GENERAL_SCENE).length;
+  const summary = [
+    ...coverage.direction.map((d) => `${d.name} ${d.count}`),
+    `场景卡 ${items.length - general}`,
+    `通用卡 ${general}`,
+  ].join(" · ");
+  if (!open) {
+    return (
+      <section className="coverage collapsed">
+        <span className="meta">分布：</span>
+        <span className="cov-summary">{summary}</span>
+        {coverage.warnings.length > 0 && (
+          <span className="warn-line inline" title={coverage.warnings.join("\n")}>
+            <AlertTriangle size={13} aria-hidden="true" /> {coverage.warnings.length} 条偏斜提示
+          </span>
+        )}
+        <button type="button" className="chip" onClick={() => setOpen(true)} aria-expanded={false}>
+          展开分布图 <ChevronDown size={12} aria-hidden="true" />
+        </button>
+      </section>
+    );
+  }
   return (
     <section className="coverage">
+      <p className="cov-head">
+        <span className="meta">分布：{summary}</span>
+        <button type="button" className="chip" onClick={() => setOpen(false)} aria-expanded>
+          收起分布图
+        </button>
+      </p>
       <div className="cov-grid">
         <Bars title="体验方向" items={coverage.direction} total={coverage.total} />
         <Bars title="定位" items={coverage.domain} total={coverage.total} />
@@ -123,10 +157,24 @@ export default function CardBoard({
   const state = useMemo(() => parseList(sp), [sp]);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [nickname, setNickname] = useState(false);
-  const [limits, setLimits] = useState<Record<string, number>>({});
+  const [limits, setLimits] = useSessionValue<Record<string, number>>(`r2s:limits:${scope}`, {});
+  const [faceMode, setFaceMode] = usePref<"summary" | "full">("cards:face", "summary");
+  const [moreOpen, setMoreOpen] = usePref("cards:more-filters", false);
+  // 摘要模式下单独展开的卡，和分组收起一样记在本标签页里
+  const openFaces = useCollapsed(scope, "faces:open");
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  // 返回列表时回到原来那张卡（v4.14）；CardBoard 只在有数据时才画
+  useScrollMemory(true, true);
 
-  const update = (patch: Partial<ListState>) =>
+  // 切换筛选、分组（v4.14）：回到卡片列表开头（筛选条的位置），不停在原来的半中间
+  const update = (patch: Partial<ListState>) => {
     setSp(new URLSearchParams(listSearch({ ...state, ...patch })), { replace: true });
+    const el = toolbarRef.current;
+    if (el) {
+      const top = Math.max(0, el.getBoundingClientRect().top + window.scrollY - 12);
+      if (window.scrollY > top) window.scrollTo({ top });
+    }
+  };
 
   const marked = useMemo(() => new Map((marks?.marks ?? []).map((m) => [m.card_id, m])), [marks]);
   const sources = useMemo(() => new Map((merged ?? []).map((s) => [s.id, sourceLine(s)])), [merged]);
@@ -146,7 +194,29 @@ export default function CardBoard({
   const closeAll = () => (merged ? store.expandAll() : store.collapseAll(keys));
   const openAll = () => (merged ? store.collapseAll(keys) : store.expandAll());
   const limitOf = (key: string) => (merged ? limits[key] ?? BATCH : Infinity);
-  const showMore = (key: string) => setLimits((prev) => ({ ...prev, [key]: (prev[key] ?? BATCH) + BATCH }));
+  const showMore = (key: string) => setLimits({ ...limits, [key]: (limits[key] ?? BATCH) + BATCH });
+
+  const vehName = new Map(data.vehicles.map((v) => [v.series_id, v.name]));
+  const studyName = new Map((merged ?? []).map((m) => [m.id, m.short_id]));
+  type ActiveFilter = { key: string; label: string; clear: () => void };
+  const pinned: ActiveFilter[] = [
+    ...(state.theme ? [{ key: "theme", label: `主题：${state.theme}`, clear: () => update({ theme: null }) }] : []),
+    ...(state.need ? [{ key: "need", label: `需求类别：${state.need}`, clear: () => update({ need: null }) }] : []),
+  ];
+  const hiddenActive: ActiveFilter[] = [
+    ...state.study.map((id) => ({
+      key: `st${id}`, label: `研究：${studyName.get(id) ?? id}`,
+      clear: () => update({ study: state.study.filter((x) => x !== id) }),
+    })),
+    ...(state.relation ? [{ key: "rel", label: `与场景库：${state.relation}`, clear: () => update({ relation: null }) }] : []),
+    ...state.veh.map((id) => ({
+      key: `veh${id}`, label: `来源车型：${vehName.get(id) ?? id}`,
+      clear: () => update({ veh: state.veh.filter((x) => x !== id) }),
+    })),
+    ...(state.plat
+      ? [{ key: "plat", label: `平台：${PLATFORM_FILTERS.find((p) => p.id === state.plat)?.label ?? state.plat}`, clear: () => update({ plat: null }) }]
+      : []),
+  ];
 
   const from = location.pathname + location.search;
   const markedCards = data.items.filter((c) => marked.has(c.id));
@@ -177,6 +247,10 @@ export default function CardBoard({
         source={sources.get(c.study_id ?? -1)}
         fullNo={Boolean(merged)}
         from={from}
+        compact={faceMode === "summary" && !openFaces.collapsed.has(c.no)}
+        onToggleFace={faceMode === "summary" ? () => openFaces.toggle(c.no) : undefined}
+        hideScene={state.group === "scene"}
+        hideNeed={state.group === "value"}
       />
     );
   }
@@ -240,109 +314,136 @@ export default function CardBoard({
 
   return (
     <>
-      <CoveragePanel coverage={data.coverage} notes={data.notes} />
+      <CoveragePanel coverage={data.coverage} notes={data.notes} items={data.items} />
 
-      <div className="toolbar">
-        {state.theme && (
-          <div className="chip-row">
-            <span className="chip-label">主题</span>
-            <button className="chip on" onClick={() => update({ theme: null })} aria-label={`取消只看主题 ${state.theme}`}>
-              {state.theme} <X size={12} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-        {state.need && (
-          <div className="chip-row">
-            <span className="chip-label">需求类别</span>
-            <button className="chip on" onClick={() => update({ need: null })} aria-label={`取消只看需求类别 ${state.need}`}>
-              {state.need} <X size={12} aria-hidden="true" />
-            </button>
-          </div>
-        )}
-        {merged && (
-          <div className="chip-row" role="group" aria-label="研究">
-            <span className="chip-label">研究</span>
-            <button className={`chip${state.study.length ? "" : " on"}`} onClick={() => update({ study: [] })}>全部</button>
-            {merged.map((s) => {
-              const on = state.study.includes(s.id);
-              return (
-                <button
-                  key={s.id}
-                  className={`chip${on ? " on" : ""}`}
-                  aria-pressed={on}
-                  title={sourceLine(s).title}
-                  onClick={() => update({ study: on ? state.study.filter((x) => x !== s.id) : [...state.study, s.id] })}
-                >
-                  {s.short_id} {s.cards}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        <div className="chip-row" role="group" aria-label="类型">
-          <span className="chip-label">类型</span>
-          <button className={`chip${state.polarity ? "" : " on"}`} onClick={() => update({ polarity: null })}>全部</button>
-          {TYPES.map((t) => (
-            <button key={t} className={`chip${state.polarity === t ? " on" : ""}`} onClick={() => update({ polarity: t })}>
-              {t}
-            </button>
-          ))}
-        </div>
-        <div className="chip-row" role="group" aria-label="与场景库关系">
-          <span className="chip-label">与场景库</span>
-          <button className={`chip${state.relation ? "" : " on"}`} onClick={() => update({ relation: null })}>全部</button>
-          {RELATIONS.map((r) => (
-            <button key={r} className={`chip${state.relation === r ? " on" : ""}`} onClick={() => update({ relation: r })}>
-              {r}
-            </button>
-          ))}
-        </div>
-        <div className="chip-row" role="group" aria-label="来源车型">
-          <span className="chip-label">来源车型</span>
-          <button className={`chip${state.veh.length ? "" : " on"}`} onClick={() => update({ veh: [] })}>全部</button>
-          {data.vehicles.map((v) => {
-            const on = state.veh.includes(v.series_id);
-            return (
-              <button
-                key={v.series_id}
-                className={`chip${on ? " on" : ""}`}
-                aria-pressed={on}
-                onClick={() => update({ veh: on ? state.veh.filter((x) => x !== v.series_id) : [...state.veh, v.series_id] })}
-              >
-                {v.name} {v.cards}
+      <div className="toolbar" ref={toolbarRef}>
+        <div className="toolbar-row">
+          <div className="chip-row" role="group" aria-label="类型">
+            <span className="chip-label">类型</span>
+            <button className={`chip${state.polarity ? "" : " on"}`} onClick={() => update({ polarity: null })}>全部</button>
+            {TYPES.map((t) => (
+              <button key={t} className={`chip${state.polarity === t ? " on" : ""}`} onClick={() => update({ polarity: t })}>
+                {t}
               </button>
-            );
-          })}
-        </div>
-        <div className="chip-row" role="group" aria-label="标记">
-          <span className="chip-label">标记</span>
-          <button className={`chip${state.marked ? "" : " on"}`} onClick={() => update({ marked: null })}>全部</button>
-          <button className={`chip${state.marked === "marked" ? " on" : ""}`} onClick={() => update({ marked: "marked" })}>
-            已标记 {markedCards.length}
-          </button>
-          <button className={`chip${state.marked === "unmarked" ? " on" : ""}`} onClick={() => update({ marked: "unmarked" })}>
-            未标记
-          </button>
-        </div>
-        <div className="chip-row">
-          <label className="chip-label" htmlFor="group-by">分组</label>
-          <select
-            id="group-by"
-            className="group-select"
-            value={state.group}
-            onChange={(e) => update({ group: e.target.value as GroupBy })}
-          >
-            {GROUPS.map((g) => (
-              <option key={g.id} value={g.id}>{g.label}</option>
             ))}
-          </select>
-          <span className="meta">当前 {visible.length} 张</span>
-          {grouped && groups.length > 1 && (
-            <span className="group-actions">
-              <button className="chip" onClick={closeAll} disabled={keys.every(isClosed)}>全部收起</button>
-              <button className="chip" onClick={openAll} disabled={!keys.some(isClosed)}>全部展开</button>
-            </span>
-          )}
+          </div>
+          <div className="chip-row" role="group" aria-label="标记">
+            <span className="chip-label">标记</span>
+            <button className={`chip${state.marked ? "" : " on"}`} onClick={() => update({ marked: null })}>全部</button>
+            <button className={`chip${state.marked === "marked" ? " on" : ""}`} onClick={() => update({ marked: "marked" })}>
+              已标记 {markedCards.length}
+            </button>
+            <button className={`chip${state.marked === "unmarked" ? " on" : ""}`} onClick={() => update({ marked: "unmarked" })}>
+              未标记
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`chip more-filters${moreOpen ? " open" : ""}`}
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen(!moreOpen)}
+          >
+            <SlidersHorizontal size={12} aria-hidden="true" /> 更多筛选{hiddenActive.length ? ` · ${hiddenActive.length}` : ""}
+            <ChevronDown size={12} aria-hidden="true" className={moreOpen ? "flip" : ""} />
+          </button>
+          {[...pinned, ...(moreOpen ? [] : hiddenActive)].map((f) => (
+            <button key={f.key} className="chip on" onClick={f.clear} aria-label={`取消筛选 ${f.label}`}>
+              {f.label} <X size={12} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+        {moreOpen && (
+          <div className="more-filter-panel">
+            {merged && (
+              <div className="chip-row" role="group" aria-label="研究">
+                <span className="chip-label">研究</span>
+                <button className={`chip${state.study.length ? "" : " on"}`} onClick={() => update({ study: [] })}>全部</button>
+                {merged.map((s) => {
+                  const on = state.study.includes(s.id);
+                  return (
+                    <button
+                      key={s.id}
+                      className={`chip${on ? " on" : ""}`}
+                      aria-pressed={on}
+                      title={sourceLine(s).title}
+                      onClick={() => update({ study: on ? state.study.filter((x) => x !== s.id) : [...state.study, s.id] })}
+                    >
+                      {s.short_id} {s.cards}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div className="chip-row" role="group" aria-label="与场景库关系">
+              <span className="chip-label">与场景库</span>
+              <button className={`chip${state.relation ? "" : " on"}`} onClick={() => update({ relation: null })}>全部</button>
+              {RELATIONS.map((r) => (
+                <button key={r} className={`chip${state.relation === r ? " on" : ""}`} onClick={() => update({ relation: r })}>
+                  {r} {data.items.filter((c) => c.relation === r).length}
+                </button>
+              ))}
+            </div>
+            <div className="chip-row" role="group" aria-label="来源车型">
+              <span className="chip-label">来源车型</span>
+              <button className={`chip${state.veh.length ? "" : " on"}`} onClick={() => update({ veh: [] })}>全部</button>
+              {data.vehicles.map((v) => {
+                const on = state.veh.includes(v.series_id);
+                return (
+                  <button
+                    key={v.series_id}
+                    className={`chip${on ? " on" : ""}`}
+                    aria-pressed={on}
+                    onClick={() => update({ veh: on ? state.veh.filter((x) => x !== v.series_id) : [...state.veh, v.series_id] })}
+                  >
+                    {v.name} {v.cards}
+                  </button>
+                );
+              })}
+            </div>
+            {(state.plat || data.items.some((c) => hasXhs(c.sources))) && (
+              <div className="chip-row" role="group" aria-label="平台">
+                <span className="chip-label">平台</span>
+                <button className={`chip${state.plat ? "" : " on"}`} onClick={() => update({ plat: null })}>全部</button>
+                {PLATFORM_FILTERS.map((p) => (
+                  <button key={p.id} className={`chip${state.plat === p.id ? " on" : ""}`} onClick={() => update({ plat: p.id })}>
+                    {p.label} {data.items.filter((c) => matchesPlatform(c.sources, p.id)).length}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="toolbar-row">
+          <div className="chip-row">
+            <label className="chip-label" htmlFor="group-by">分组</label>
+            <select
+              id="group-by"
+              className="group-select"
+              value={state.group}
+              onChange={(e) => update({ group: e.target.value as GroupBy })}
+            >
+              {GROUPS.map((g) => (
+                <option key={g.id} value={g.id}>{g.label}</option>
+              ))}
+            </select>
+            <span className="meta">当前 {visible.length} 张</span>
+            {grouped && groups.length > 1 && (
+              <span className="group-actions">
+                <button className="chip" onClick={closeAll} disabled={keys.every(isClosed)}>全部收起</button>
+                <button className="chip" onClick={openAll} disabled={!keys.some(isClosed)}>全部展开</button>
+              </span>
+            )}
+          </div>
+          <span className="spacer" />
+          <div className="seg face-toggle" role="group" aria-label="卡面">
+            <span className="chip-label">卡面</span>
+            <button className={faceMode === "summary" ? "on" : ""} aria-pressed={faceMode === "summary"} onClick={() => { setFaceMode("summary"); openFaces.expandAll(); }}>
+              摘要
+            </button>
+            <button className={faceMode === "full" ? "on" : ""} aria-pressed={faceMode === "full"} onClick={() => setFaceMode("full")}>
+              完整
+            </button>
+          </div>
         </div>
       </div>
 

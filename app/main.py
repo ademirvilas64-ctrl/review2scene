@@ -15,6 +15,7 @@ from app.api.settings import router as settings_router
 from app.api.studies import router as studies_router
 from app.api.themes import router as themes_router
 from app.api.vehicles import router as vehicles_router
+from app.api.xhs import router as xhs_router
 from app.config import get_settings
 from app.probe import router as probe_router
 
@@ -30,6 +31,7 @@ app.include_router(cards_router, prefix="/api/cards")
 app.include_router(reviews_router, prefix="/api/reviews")
 app.include_router(marks_router, prefix="/api/marks")    # 卡片标记、入库候选
 app.include_router(merged_router, prefix="/api/merged")  # 多研究合并查看
+app.include_router(xhs_router, prefix="/api/xhs")        # 小红书账号与搜索设置
 app.include_router(probe_router, prefix="/api/probe")  # M0 平台验证用，M0 结束后删除
 
 _SECURITY_HEADERS = {

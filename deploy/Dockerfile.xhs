@@ -1,0 +1,6 @@
+# 小红书组件：xiaohongshu-mcp v2.7.4 官方 Intel 版（内置浏览器），按摘要锁定。本机苹果芯片 Mac 用原生版（deploy/xhs_local.sh）。
+# 平台容器根目录只读、只有 /tmp 可写：登录态写到挂了卷的 /app/data，HOME 等临时目录放 /tmp。
+FROM crpi-hocnvtkomt7w9v8t.cn-beijing.personal.cr.aliyuncs.com/xpzouying/xiaohongshu-mcp@sha256:90105616646a59babd3351503084ce8347eb2c2a7df166b0165efdc0306ed1f0
+ENV COOKIES_PATH=/app/data/cookies.json \
+    HOME=/tmp/xhs-home \
+    XDG_CONFIG_HOME=/tmp/xhs-config

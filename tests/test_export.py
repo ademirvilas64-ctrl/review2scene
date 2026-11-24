@@ -26,6 +26,8 @@ def sample_card(**over):
         "relation_refs": [{"id": "68", "title": "停进狭小的车位"}, {"id": "192", "title": "…"}],
         "category": "概念 - 全场景安全", "fields": fields, "review_count": 6, "owner_count": 6, "counter_count": 1,
         "vehicles": [{"name": "问界M9", "reviews": 3, "owners": 3}, {"name": "蔚来ES9", "reviews": 2, "owners": 2}],
+        "platforms": [{"platform": "autohome", "name": "汽车之家", "owners": 5},
+                      {"platform": "xiaohongshu", "name": "小红书", "owners": 1}],
         "nodes": [
             {"key": "r1", "role": "原因", "label": "原因①", "text": "车身偏宽", "owners": 3},
             {"key": "r2", "role": "原因", "label": "原因②", "text": "车位窄", "owners": 1},
@@ -57,6 +59,7 @@ def test_card_row_values():
     assert row["类别"] == "概念 - 全场景安全"          # 飞书类别，不是 stories.json 的"概念"
     assert row["产品族"] == "00.  待孵化"               # 原始字符串的两个空格不动
     assert row["来源车型"] == "问界M9×3；蔚来ES9×2"
+    assert row["来源平台"] == "汽车之家×5；小红书×1"
     assert row["原因"] == "①车身偏宽（3 位车主）；②车位窄（1 位车主，孤证）"
     assert row["与场景库关系"] == "有相关 #68、#192"
     assert row["证据链接"].count("\n") == 20 and row["证据链接"].endswith("…另有 5 条")
@@ -174,6 +177,26 @@ def test_pick_voices_prefers_other_owner_and_other_vehicle():
     assert pick_voices([], "support") == [] and pick_voices([], "counter") == []
 
 
+def test_pick_voices_prefers_other_point_and_continues_for_more():
+    """v4.14：场景卡包含几个要点时，第二条优先另一个要点（先于另一款车）；n 给了就按同样的规则接着挑，前两条不变。"""
+    from datetime import date
+
+    def r(rid, keys, owner, vehicle, points):
+        return {**_review(rid, keys, date(2026, 7, rid), owner, vehicle), "points": set(points)}
+
+    reviews = [
+        r(1, "abc", "u1", 101, ["冷热饮"]),
+        r(2, "ab", "u2", 102, ["冷热饮"]),        # 另一款车，但要点一样
+        r(3, "a", "u3", 101, ["容量"]),           # 另一个要点：先于只换了车款的 2
+        r(4, "a", "u4", 102, ["容量"]),           # 另一个要点、另一款车：最优先
+        r(5, "a", "u1", 102, ["温奶"]),           # 车主重复，不能要
+    ]
+    assert [x["id"] for x in pick_voices(reviews, "support")] == [1, 4]
+    assert [x["id"] for x in pick_voices(reviews[:3], "support")] == [1, 3]
+    assert [x["id"] for x in pick_voices(reviews, "support", 5)] == [1, 4, 2, 3]
+    assert [x["id"] for x in pick_voices(reviews, "counter", 3)] == [1, 2, 4]  # 4 比 3 新
+
+
 VOICE = {
     "lead": True, "tail": False, "text": "两边只剩十几公分。", "vehicle": "问界M9", "spec": "2026款",
     "date": "2026-07", "nickname": "千纸鹤0", "url": "https://k.autohome.com.cn/detail/view_show0.html",
@@ -187,6 +210,16 @@ def test_voice_text_marks_cuts_and_hides_nickname_by_default():
     # 整句引用、没有款型和日期和链接：不加省略号，空的不留行
     whole = {**VOICE, "lead": False, "tail": True, "spec": "", "date": "", "url": ""}
     assert voice_text(whole, False) == "两边只剩十几公分。…\n—— 问界M9"
+
+
+def test_voice_text_signs_xiaohongshu_notes_by_title():
+    """选到小红书笔记：落款写笔记标题和年月，带笔记链接；昵称照样默认不导出（v4.13）。"""
+    note = {**VOICE, "platform": "xiaohongshu", "title": "ES8 带娃自驾 3000 公里 🚗", "spec": "",
+            "url": "https://www.xiaohongshu.com/explore/abc?xsec_token=t&xsec_source=pc_search"}
+    lines = voice_text(note, False).splitlines()
+    assert lines[1] == "—— 小红书笔记《ES8 带娃自驾 3000 公里 🚗》，2026-07"
+    assert lines[2].startswith("https://www.xiaohongshu.com/explore/abc")
+    assert "千纸鹤0" not in voice_text(note, False)
 
 
 def test_voice_and_mark_columns_in_row():

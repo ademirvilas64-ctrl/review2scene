@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-PLATFORM_NAMES = {"autohome": "汽车之家"}
+PLATFORM_NAMES = {"autohome": "汽车之家", "xiaohongshu": "小红书"}
 
 
 def mask_nickname(name: str | None) -> str:
