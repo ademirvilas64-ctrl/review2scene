@@ -426,13 +426,20 @@ async def list_marks(
         ids = [r["card_id"] for r in page if r["card_id"] is not None]
         heavy: dict[int, tuple] = {}
         if ids:
-            cur = await conn.execute("SELECT id, story, scene_note FROM cards WHERE id = ANY(%s)", (ids,))
+            cur = await conn.execute(
+                "SELECT id, story, scene_note, kind, need, solutions FROM cards WHERE id = ANY(%s)", (ids,),
+            )
             heavy = {r[0]: r[1:] for r in await cur.fetchall()}
     items = []
     for r in page:
-        story, note = heavy.get(r["card_id"], (None, None))
+        story, note, kind, need, solutions = heavy.get(r["card_id"], (None, None, None, None, None))
+        if kind == "idea":
+            # 座舱 idea（v4.15）：表格里那一栏写用户需求，小字写第一个解法
+            first = next((s.get("text") for s in solutions or [] if s.get("text")), "")
+            items.append({**r, "kind": "idea", "story_preview": need or "", "point": first})
+            continue
         items.append({
-            **r, "story_preview": _first_paragraph(story),
+            **r, "kind": "card", "story_preview": _first_paragraph(story),
             "point": point_text({"point": r["point"], "scene_note": note}),
         })
     end = cursor + len(page)

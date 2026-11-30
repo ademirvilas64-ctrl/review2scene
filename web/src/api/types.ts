@@ -69,6 +69,34 @@ export interface CardFace {
   /** 所属研究（合并查看时用来写来源行；单个研究的列表里也带） */
   study_id?: number;
   study_short?: string;
+  /** 座舱 idea（v4.15）和场景卡同一个列表结构；kind = idea 时下面几项才有值 */
+  kind?: "card" | "idea";
+  /** 用户需求 */
+  need?: string | null;
+  /** 解法，第一个是长条上露的 */
+  solutions?: { text: string }[];
+  /** 3.0 方向（用户改过的优先） */
+  agent_direction?: string | null;
+  direction_changed?: boolean;
+  /** story 有故事（至少一位车主是故事级）| clue 只有线索 */
+  evidence_level?: "story" | "clue" | null;
+  /** 也出现在的其他具体用车场景 */
+  also_scenes?: { scene: string; owners: number }[];
+  /** 也支持这一点的评价条数 */
+  eval_count?: number;
+}
+
+/** 话题小结（v4.15）：评价级按主题汇总，Idea 页底部默认收起 */
+export interface TopicSummary {
+  study_id: number;
+  study_short: string;
+  theme: string;
+  category: string | null;
+  summary: string;
+  owners: number;
+  positive: number;
+  negative: number;
+  quotes: { review_id: number; quote: string; vehicle: string; platform: string; date: string }[];
 }
 
 export interface Dist {
@@ -108,10 +136,23 @@ export interface StageNotes {
     candidates?: number; target?: number; shortfall?: string | null;
   };
   relate?: { counts: Record<string, number>; library: { source: string | null; count: number }; warning?: string };
+  /** v4.15：范围与分级 */
+  voices?: {
+    experiences: number; story: number; clue: number; eval: number; out: number;
+    out_reasons: Record<string, number>; downgraded: number; skipped: number;
+  };
+  /** v4.15：需求合并、草稿与 idea */
+  write_idea?: {
+    voices: number; evals: number; needs: number; written: number; failed: number; story: number; clue: number;
+    with_issues: number; topics: number; merge_fallback: number; scenes: Record<string, number>; warning?: string | null;
+  };
 }
 
 export interface CardList {
-  study: { id: number; short_id: string; status: string };
+  study: { id: number; short_id: string; status: string; pipeline?: "cards" | "ideas" };
+  /** 出什么（v4.15）：ideas 座舱 idea | cards 场景卡（v4.14 及以前发起的研究） */
+  pipeline?: "cards" | "ideas";
+  topics?: TopicSummary[];
   total: number;
   items: CardFace[];
   /** 有卡的主题：大类、提及车主数（按主题分组时的标题行） */
@@ -188,8 +229,8 @@ export interface CardDetail {
   scene: string;
   no_scene: boolean;
   scene_note: SceneNote;
-  /** scene 场景卡（主题 × 场景，v4.11）| general 通用卡 | legacy v4.10 前按要点拆场景版本的卡 */
-  kind: "scene" | "general" | "legacy";
+  /** idea 座舱 idea（v4.15）| scene 场景卡（主题 × 场景，v4.11）| general 通用卡 | legacy v4.10 前按要点拆场景版本的卡 */
+  kind: "idea" | "scene" | "general" | "legacy";
   /** 场景卡包含的要点 */
   scene_points: PointCount[];
   polarity: Polarity;
@@ -213,10 +254,39 @@ export interface CardDetail {
   relation: Relation;
   relation_refs: RelationRef[];
   issues: string[];
-  /** 用户原声（v4.14）：和导出的典型原声同一套挑法；默认露出支持 2 条、反向 1 条，其余是「再看」的 */
-  voices: { support: Voice[]; counter: Voice[] };
+  /** 用户原声（v4.14）：和导出的典型原声同一套挑法；默认露出支持 2 条、反向 1 条，其余是「再看」的。
+   *  座舱 idea（v4.15）：support 是全部车主原声（主线车主在前），evaluation 是也支持这一点的评价 */
+  voices: { support: Voice[]; counter: Voice[]; evaluation?: Voice[] };
+  idea: IdeaDetail | null;
   prev: NeighborCard | null;
   next: NeighborCard | null;
+}
+
+/** 座舱 idea 的草稿页（v4.15）：用户需求、解法、3.0 方向、证据、也出现在的场景、草稿 7 栏 */
+export interface IdeaDetail {
+  need: string;
+  solutions: string[];
+  direction: string;
+  direction_changed: boolean;
+  /** 可选的方向：3.0 的 8 个方向加「待定」 */
+  directions: string[];
+  evidence: "story" | "clue";
+  also_scenes: { scene: string; owners: number }[];
+  main_review_id: number | null;
+  eval_count: number;
+  /** 谁 / 什么时候 / 卡在哪 / 怎么变通 / 痛点 / 期望的结果 / 解决后的样子；source 是「原话」或「推导」，空着的是原声没说到 */
+  draft: { key: string; label: string; text: string; source: "原话" | "推导" | ""; review_id: number | null }[];
+}
+
+/** 被挡在外面的原声（v4.15）：不属于座舱里的事，按原因分组 */
+export interface FilteredVoices {
+  total: number;
+  reasons: {
+    reason: string;
+    count: number;
+    items: { experience_id: number; review_id: number; theme: string; quote: string; vehicle: string; spec: string | null;
+      date: string | null; platform: string; url: string }[];
+  }[];
 }
 
 /** 一条用户原声：车主原话的逐字片段，marks 是片段里命中处的 UTF-16 位置 */
@@ -264,7 +334,7 @@ export interface EvidenceItem {
 }
 
 export interface EvidencePage {
-  view: "support" | "counter";
+  view: "support" | "counter" | "evaluation";
   total: number;
   items: EvidenceItem[];
   next_cursor: number | null;
@@ -287,7 +357,7 @@ export interface ReviewHit {
   start: number;
   end: number;
   key: string;
-  kind: "support" | "counter";
+  kind: "support" | "counter" | "evaluation";
   role: string;
   label: string;
 }
@@ -422,6 +492,8 @@ export interface MergedStudy {
   status: string;
   cards: number;
   vehicles: string[];
+  /** v4.15：出座舱 idea 的研究是 ideas */
+  pipeline?: "cards" | "ideas";
 }
 
 /** 多研究合并查看（PLAN §7.10 v4.12）：形状同 CardList，study 换成 studies。 */
@@ -487,7 +559,7 @@ export interface CandidatePage {
   desc: boolean;
 }
 
-/** 小红书（PLAN §5.2 v4.13）：账号状态、今日用量、场景词表（app/api/xhs.py）。 */
+/** 小红书（PLAN §5.2 v4.13）：账号状态、今日用量、搜索词表（app/api/xhs.py）。 */
 export type XhsState = "unbound" | "ok" | "expired" | "blocked";
 
 export interface XhsAccount {

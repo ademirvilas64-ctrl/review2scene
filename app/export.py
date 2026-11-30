@@ -12,6 +12,9 @@
   挑选和详情页原文区的排序一致；三处导出（单个研究、合并查看、入库候选）的列相同，入库候选另有 3 列标记信息。
 - 来源平台（v4.13）：「来源平台」列写各平台的车主数（汽车之家×12；小红书×3）；证据链接里小红书写笔记链接；
   典型原声选到小红书笔记时落款写「小红书笔记《标题》，2026-08」。
+- 座舱 idea（v4.15，PLAN §6.11）：和场景卡同一张表、同样的 26 列（用户故事以主线车主为准、痛点/期望是草稿的痛点和
+  期望的结果、需求洞察是用户需求、功能逻辑是第一个解法）；体验类型写「座舱 idea」，要点写用户需求，场景说明写
+  主线车主的时刻原话和也出现在的场景；另加三列 3.0 方向、其他解法、证据（场景卡留空）。典型原声主线车主在前。
 """
 
 from __future__ import annotations
@@ -48,6 +51,8 @@ APPEND_COLUMNS = [
     "证据条数（指向口碑数）", "车主数", "来源车型", "来源平台", "原因", "证据链接", "研究编号",
 ]
 VOICE_COLUMNS = ["典型原声 1", "典型原声 2", "反向声音"]
+IDEA_COLUMNS = ["3.0 方向", "其他解法", "证据"]  # 座舱 idea 才有（v4.15），场景卡留空
+EVIDENCE_LABELS = {"story": "有故事", "clue": "只有线索"}
 MARK_COLUMNS = ["标记时间", "标记人", "上次导出时间"]  # 只有入库候选的导出带
 NICKNAME_COLUMN = "车主昵称"
 MAX_LINKS = 20
@@ -56,7 +61,7 @@ BEIJING = timezone(timedelta(hours=8))
 # 允许为空的列（方案 v4.12 第四节）；其余列缺了内容会在「导出说明」里列出来
 OPTIONAL_COLUMNS = {
     "子场景（可拓展）", "用车阶段", "用户价值KANO", "其他角色", "其他位置", "产品类型", "算力平台", "行号", "故事板",
-    "旧标签", "反向声音", "原因", "上次导出时间", NICKNAME_COLUMN,
+    "旧标签", "反向声音", "原因", "上次导出时间", NICKNAME_COLUMN, *IDEA_COLUMNS,
 }
 
 assert sorted(f for _, f in FEISHU_COLUMNS) == sorted(FIELD_NAMES), "导出列必须正好覆盖场景库 26 个字段"
@@ -127,9 +132,31 @@ def relation_text(card: dict[str, Any]) -> str:
 
 
 def point_text(card: dict[str, Any]) -> str:
-    """要点：通用卡是一个要点；场景卡（v4.11）写包含的要点，用顿号隔开。"""
+    """要点：通用卡是一个要点；场景卡（v4.11）写包含的要点，用顿号隔开；座舱 idea（v4.15）写用户需求。"""
+    if card.get("kind") == "idea":
+        return card.get("need") or ""
     points = (card.get("scene_note") or {}).get("points") or []
     return card.get("point") or "、".join(p["point"] for p in points)
+
+
+def idea_scene_text(card: dict[str, Any]) -> str:
+    """座舱 idea 的场景说明：主线车主交代时刻的原话，也出现在哪些场景；都没有时写原声没交代具体场景。"""
+    parts = []
+    when = ((card.get("draft") or {}).get("when") or {}).get("text")
+    if when:
+        parts.append(f"主线车主：「{when}」")
+    also = card.get("also_scenes") or []
+    if also:
+        parts.append("也出现在：" + "；".join(f"{a['scene']} {a['owners']} 位" for a in also))
+    return "；".join(parts) or "车主原声都没交代具体场景"
+
+
+def idea_cells(card: dict[str, Any]) -> list[str]:
+    if card.get("kind") != "idea":
+        return ["", "", ""]
+    solutions = [s.get("text", "") for s in card.get("solutions") or []][1:]
+    return [card.get("agent_direction") or "", "\n".join(f"{i}. {s}" for i, s in enumerate(solutions, 2)),
+            EVIDENCE_LABELS.get(card.get("evidence_level") or "", "")]
 
 
 def voice_text(voice: dict[str, Any], include_nickname: bool) -> str:
@@ -160,11 +187,13 @@ def time_text(value: datetime | None) -> str:
 def card_row(card: dict[str, Any], include_nickname: bool, marks: bool = False) -> list[Any]:
     fields = card["fields"]
     row = [card["category"] if field == "type" else fields.get(field, "") for _, field in FEISHU_COLUMNS]
+    idea = card.get("kind") == "idea"
     row += [
-        card["polarity"], vehicles_text(card), platforms_text(card), card["review_count"], reasons_text(card),
-        links_text(card), relation_text(card), card["study_no"],
-        point_text(card), scene_note_text(fields.get("mainScene"), card.get("scene_note")),
+        "座舱 idea" if idea else card["polarity"], vehicles_text(card), platforms_text(card), card["review_count"],
+        reasons_text(card), links_text(card), relation_text(card), card["study_no"], point_text(card),
+        idea_scene_text(card) if idea else scene_note_text(fields.get("mainScene"), card.get("scene_note")),
     ]
+    row += idea_cells(card)
     row += voice_cells(card, include_nickname)
     if marks:
         mark = card.get("mark") or {}
@@ -183,7 +212,8 @@ def append_rows(card: dict[str, Any], include_nickname: bool) -> list[list[Any]]
     rows = []
     for ref in card["relation_refs"]:
         row = [
-            ref["id"], ref.get("title", ""), card["no"], card["fields"]["title"], card["polarity"],
+            ref["id"], ref.get("title", ""), card["no"], card["fields"]["title"],
+            "座舱 idea" if card.get("kind") == "idea" else card["polarity"],
             card["review_count"], card["owner_count"], vehicles_text(card), platforms_text(card), reasons_text(card),
             links_text(card), card["study_no"],
         ]
@@ -195,7 +225,7 @@ def append_rows(card: dict[str, Any], include_nickname: bool) -> list[list[Any]]
 
 def main_headers(include_nickname: bool, marks: bool = False) -> list[str]:
     return (
-        [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + VOICE_COLUMNS
+        [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + IDEA_COLUMNS + VOICE_COLUMNS
         + (MARK_COLUMNS if marks else []) + ([NICKNAME_COLUMN] if include_nickname else [])
     )
 
@@ -281,6 +311,13 @@ def stories_json(cards: list[dict[str, Any]], include_nickname: bool) -> bytes:
             provenance["nicknames"] = c["nicknames"]
         item["_provenance"] = provenance
         item["_relation"] = {"relation": c["relation"], "refs": c["relation_refs"]}
+        if c.get("kind") == "idea":
+            item["_idea"] = {
+                "need": c.get("need") or "", "solutions": [s.get("text", "") for s in c.get("solutions") or []],
+                "direction": c.get("agent_direction") or "", "evidence": EVIDENCE_LABELS.get(c.get("evidence_level") or "", ""),
+                "draft": {k: (v or {}).get("text") for k, v in (c.get("draft") or {}).items()},
+                "alsoScenes": c.get("also_scenes") or [],
+            }
         out.append(item)
     return json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
 
@@ -306,8 +343,10 @@ async def load_cards(conn, study_id: int | list[int] | None, card_ids: list[int]
                c.other_roles, c.other_seats, c.stage, c.story, c.pain, c.source, c.insight,
                c.value_theme, c.user_value, c.card_type, c.product_subcategory, c.product_family,
                c.feature_logic, c.title, c.review_count, c.owner_count, c.counter_count, st.short_id, c.point,
-               c.scene_note
+               c.scene_note, c.kind, c.need, c.solutions, coalesce(d.direction, c.agent_direction), c.evidence_level,
+               c.also_scenes, c.draft
         FROM cards c JOIN studies st ON st.id = c.study_id
+        LEFT JOIN idea_directions d ON d.study_id = c.study_id AND d.ident = c.ident
         WHERE {where} ORDER BY c.study_id, c.short_no
         """,
         params,
@@ -326,6 +365,8 @@ async def load_cards(conn, study_id: int | list[int] | None, card_ids: list[int]
             "category": r[5] or "", "fields": fields, "review_count": r[26], "owner_count": r[27],
             "counter_count": r[28], "study_no": r[29], "point": r[30], "scene_note": r[31] or {},
             "vehicles": [], "platforms": [], "nodes": [], "links": [], "nicknames": [], "voices": {},
+            "kind": r[32], "need": r[33], "solutions": r[34] or [], "agent_direction": r[35],
+            "evidence_level": r[36], "also_scenes": r[37] or [], "draft": r[38] or {},
         }
     if not cards:
         return []
@@ -339,7 +380,7 @@ async def load_cards(conn, study_id: int | list[int] | None, card_ids: list[int]
         cards[card_id]["vehicles"].append({"name": name, "reviews": reviews, "owners": owners})
     cur = await conn.execute(
         "SELECT card_id, node_key, role, label, text, owner_count FROM card_nodes "
-        "WHERE card_id = ANY(%s) ORDER BY card_id, sort_order",
+        "WHERE card_id = ANY(%s) AND node_key <> 'eval' ORDER BY card_id, sort_order",
         (ids,),
     )
     for card_id, key, role, label, text, owners in await cur.fetchall():
@@ -367,13 +408,16 @@ async def load_cards(conn, study_id: int | list[int] | None, card_ids: list[int]
     return list(cards.values())
 
 
-def pick_voices(reviews: list[dict[str, Any]], kind: str, n: int | None = None) -> list[dict[str, Any]]:
+def pick_voices(reviews: list[dict[str, Any]], kind: str, n: int | None = None,
+                first: int | None = None) -> list[dict[str, Any]]:
     """从一张卡的口碑里挑典型原声。reviews：[{id, keys, date, owner, vehicle, points}]（points 可以没有）。
 
     排序同详情页原文区：一条口碑里命中这张卡的环节多的在前，其次日期新的。支持的取 2 条、反向的取 1 条
     （n 给了就按同样的规则接着往下挑，详情页「再看 3 条」用）。从第二条起必须是没出现过的车主；支持的另外
-    优先没出现过的要点（场景卡包含几个要点时，v4.14），其次没出现过的车款。"""
-    ranked = sorted(reviews, key=lambda r: (-len(r["keys"]), -(r["date"] or date.min).toordinal(), r["id"]))
+    优先没出现过的要点（场景卡包含几个要点时，v4.14），其次没出现过的车款。
+    first：排第一的口碑（座舱 idea 的主线车主那条，v4.15）。"""
+    ranked = sorted(reviews, key=lambda r: (r["id"] != first, -len(r["keys"]), -(r["date"] or date.min).toordinal(),
+                                            r["id"]))
     if not ranked:
         return []
     want = n if n is not None else (1 if kind == "counter" else 2)
@@ -400,7 +444,7 @@ def pick_voices(reviews: list[dict[str, Any]], kind: str, n: int | None = None) 
 
 
 async def load_voices(
-    conn, card_ids: list[int], support: int = 2, counter: int = 1,
+    conn, card_ids: list[int], support: int = 2, counter: int = 1, evaluation: int = 0,
 ) -> dict[int, dict[str, list[dict[str, Any]]]]:
     """每张卡的典型原声：{card_id: {"support": [最多 support 条], "counter": [最多 counter 条]}}。
     导出用 2 + 1；详情页的「用户原声」多取几条供「再看」，前 2 + 1 条和导出的一样。
@@ -434,9 +478,17 @@ async def load_voices(
         if point and kind == "support":
             review["points"].add(point)
 
+    # 座舱 idea（v4.15）：主线车主那条口碑排第一
+    cur = await conn.execute(
+        "SELECT id, main_review_id FROM cards WHERE id = ANY(%s) AND kind = 'idea'", (card_ids,),
+    )
+    first = dict(await cur.fetchall())
+    want = {"support": support, "counter": counter, "evaluation": evaluation}
     picked: list[tuple[int, str, dict[str, Any], dict[str, Any]]] = []
     for (card_id, kind), reviews in groups.items():
-        for review in pick_voices(list(reviews.values()), kind, support if kind == "support" else counter):
+        if not want.get(kind):
+            continue
+        for review in pick_voices(list(reviews.values()), kind, want[kind], first.get(card_id) if kind == "support" else None):
             focus = min(review["hits"], key=lambda h: (ROLE_PRIORITY.get(h["role"], 9), h["seq"], h["start"]))
             picked.append((card_id, kind, review, focus))
     if not picked:
@@ -446,7 +498,7 @@ async def load_voices(
         (sorted({review["id"] for _, _, review, _ in picked}),),
     )
     sections = {(r[0], r[1]): (r[2], r[3], r[4]) for r in await cur.fetchall()}
-    out: dict[int, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: {"support": [], "counter": []})
+    out: dict[int, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: {"support": [], "counter": [], "evaluation": []})
     for card_id, kind, review, focus in picked:
         name, score, body = sections.get((review["id"], focus["seq"]), ("", None, ""))
         spans = [(h["start"], h["end"], h["key"]) for h in review["hits"] if h["seq"] == focus["seq"]]

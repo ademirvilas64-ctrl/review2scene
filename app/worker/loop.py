@@ -13,7 +13,9 @@
 - 汽车之家风控、模型熔断、模型未配置：任务延后重试，不消耗重试次数（PLAN §8："暂停而不是放弃"），
   原因写到研究的 error_summary，进度页能看到。研究的任务做完一个就清掉；模型相关的暂停提示另外在重新接手的任务里
   第一次调模型成功时就清（写卡这种长任务要跑二三十分钟，等它做完的话，模型服务早恢复了页面还写着"暂停"）。
-- 一个研究的抓取和抽取都停下后，依次推进 theme_cell → points → write_card → relate，最后更新研究状态。
+- 一个研究的抓取和抽取都停下后，依次推进各分析阶段，最后更新研究状态：
+  出场景卡的研究（v4.14 及以前发起的）theme_cell → points → write_card → relate；
+  出座舱 idea 的研究（v4.15 起新发起的）theme_cell → voices → points → write_idea → relate。
 """
 
 from __future__ import annotations
@@ -38,9 +40,11 @@ from app.sources.xiaohongshu import XhsBusy, XhsStopped
 from app.stages import xhs_collect
 from app.stages.cards import run_write_cards
 from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION, extract_review
+from app.stages.ideas import run_write_ideas
 from app.stages.points import run_points
 from app.stages.relate import run_relate
 from app.stages.theme_cell import run_theme_cell
+from app.stages.voices import run_voices
 from app.worker.semaphores import autohome_wait, configure as configure_sems, llm_semaphore
 
 logger = logging.getLogger(__name__)
@@ -61,8 +65,13 @@ _BACKGROUND: set[asyncio.Task] = set()  # 清提示的后台协程，留着引�
 
 FETCH_TYPES = ("fetch_list", "fetch_detail")
 XHS_TYPES = xhs_collect.FETCH_TYPES
-MODEL_TYPES = ("extract", "xhs_screen", "theme_cell", "points", "write_card", "relate")
-STAGES = ("theme_cell", "points", "write_card", "relate")
+MODEL_TYPES = ("extract", "xhs_screen", "theme_cell", "voices", "points", "write_card", "write_idea", "relate")
+STAGES = ("theme_cell", "voices", "points", "write_card", "write_idea", "relate")
+# 各种研究依次推进的分析阶段（PLAN §6.9–§6.11 v4.15）
+PIPELINES = {
+    "cards": ("theme_cell", "points", "write_card", "relate"),
+    "ideas": ("theme_cell", "voices", "points", "write_idea", "relate"),
+}
 
 HEARTBEAT_DDL = """
 CREATE TABLE IF NOT EXISTS m0_heartbeat (
@@ -204,34 +213,31 @@ async def _advance(conn: psycopg.AsyncConnection, study_id: int) -> None:
     """研究的任务都停下后推进下一阶段；全部阶段结束后更新研究状态。"""
     cur = await conn.execute(
         """
-        SELECT
-          count(*) FILTER (WHERE status NOT IN ('done', 'failed')),
-          count(*) FILTER (WHERE task_type = 'theme_cell'),
-          count(*) FILTER (WHERE task_type = 'theme_cell' AND status = 'done'),
-          count(*) FILTER (WHERE task_type = 'points'),
-          count(*) FILTER (WHERE task_type = 'points' AND status = 'done'),
-          count(*) FILTER (WHERE task_type = 'write_card'),
-          count(*) FILTER (WHERE task_type = 'write_card' AND status = 'done'),
-          count(*) FILTER (WHERE task_type = 'relate'),
-          count(*) FILTER (WHERE task_type = ANY(%s) AND status = 'failed')
+        SELECT count(*) FILTER (WHERE status NOT IN ('done', 'failed')),
+               count(*) FILTER (WHERE task_type = ANY(%s) AND status = 'failed')
         FROM tasks WHERE study_id = %s
         """,
         (list(STAGES), study_id),
     )
-    (active, has_theme, theme_done, has_points, points_done, has_card, card_done, has_relate,
-     stage_failed) = await cur.fetchone()
+    active, stage_failed = await cur.fetchone()
     if active:
         return
+    cur = await conn.execute("SELECT pipeline FROM studies WHERE id=%s", (study_id,))
+    row = await cur.fetchone()
+    stages = PIPELINES.get(row[0] if row else "cards", PIPELINES["cards"])
+    cur = await conn.execute(
+        "SELECT task_type, bool_or(status = 'done') FROM tasks WHERE study_id=%s AND task_type = ANY(%s) GROUP BY 1",
+        (study_id, list(stages)),
+    )
+    seen = dict(await cur.fetchall())
 
     next_stage = None
-    if not has_theme:
-        next_stage = "theme_cell"
-    elif theme_done and not has_points:
-        next_stage = "points"
-    elif points_done and not has_card:
-        next_stage = "write_card"
-    elif card_done and not has_relate:
-        next_stage = "relate"
+    for i, stage in enumerate(stages):
+        if stage not in seen:
+            # 前一个阶段做完了（或这是第一个阶段）才推进；前一个阶段失败了就停在这里
+            if i == 0 or seen.get(stages[i - 1]):
+                next_stage = stage
+            break
     if next_stage:
         await conn.execute(
             "INSERT INTO tasks (study_id, task_type, payload) VALUES (%s, %s, '{}') ON CONFLICT DO NOTHING",
@@ -392,8 +398,16 @@ async def _handle_theme_cell(conn: psycopg.AsyncConnection, task: dict, settings
     await run_theme_cell(task["study_id"], settings, llm_semaphore())
 
 
+async def _handle_voices(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_voices(task["study_id"], settings, llm_semaphore())
+
+
 async def _handle_points(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
     await run_points(task["study_id"], settings, llm_semaphore())
+
+
+async def _handle_write_idea(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_write_ideas(task["study_id"], settings, llm_semaphore())
 
 
 async def _handle_write_card(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
@@ -412,8 +426,10 @@ _HANDLERS = {
     "xhs_detail": xhs_collect.handle_detail,
     "xhs_screen": _handle_xhs_screen,
     "theme_cell": _handle_theme_cell,
+    "voices": _handle_voices,
     "points": _handle_points,
     "write_card": _handle_write_card,
+    "write_idea": _handle_write_idea,
     "relate": _handle_relate,
 }
 

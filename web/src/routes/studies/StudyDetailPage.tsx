@@ -3,6 +3,7 @@ import { Search, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "../../api/client";
+import { useFiltered } from "../../api/queries";
 import type { StageNotes } from "../../api/types";
 import StudyTabs from "../../components/StudyTabs";
 import { parseTerms, splitByTerms } from "../../lib/terms";
@@ -27,6 +28,8 @@ type Progress = {
   failures: { task: string; error: string }[];
   sources: string[];
   xhs: XhsProgress | null;
+  /** 出什么（v4.15）：ideas 座舱 idea | cards 场景卡 */
+  pipeline?: "cards" | "ideas";
 };
 
 type Experience = {
@@ -49,15 +52,52 @@ const POLARITY_OPTIONS = ["全部", "好评", "值得分享", "不满", "不及�
 const LIMIT = 50;
 const STAGE_CLASS: Record<string, string> = { 等待: "wait", 进行中: "run", 完成: "done", 失败: "fail" };
 
-const STAGES: { label: string; types: string[]; xhs?: boolean }[] = [
+const STAGES: { label: string; types: string[]; xhs?: boolean; only?: "cards" | "ideas" }[] = [
   { label: "抓取口碑", types: ["fetch_list", "fetch_detail"] },
   { label: "小红书笔记", types: ["xhs_search", "xhs_detail", "xhs_screen"], xhs: true },
   { label: "抽取体验", types: ["extract"] },
   { label: "主题与用车场景", types: ["theme_cell"] },
+  { label: "范围与分级", types: ["voices"], only: "ideas" },
   { label: "要点归并", types: ["points"] },
-  { label: "写卡", types: ["write_card"] },
+  { label: "写卡", types: ["write_card"], only: "cards" },
+  { label: "写草稿和 idea", types: ["write_idea"], only: "ideas" },
   { label: "与场景库比对", types: ["relate"] },
 ];
+
+/** 被挡在外面的原声（v4.15）：只留一行数字和原因分布，点开能看原话，专门用来抽查有没有误杀。 */
+function FilteredBlock({ studyId, notes }: { studyId: number; notes: NonNullable<StageNotes["voices"]> }) {
+  const [open, setOpen] = useState(false);
+  const { data, isLoading } = useFiltered(studyId, open);
+  if (!notes.out) return null;
+  const reasons = Object.entries(notes.out_reasons).sort((a, b) => b[1] - a[1]);
+  return (
+    <div className="filtered-block">
+      <button type="button" className="chain-link" aria-expanded={open} onClick={() => setOpen(!open)}>
+        已过滤 {notes.out} 条（不属于座舱里的事）{open ? " ▴" : " ▸"}
+      </button>
+      <span className="meta"> {reasons.map(([r, n]) => `${r} ${n}`).join(" · ")}</span>
+      {open && isLoading && <p className="hint">加载中…</p>}
+      {open && data && (
+        <div className="filtered-list">
+          {data.reasons.map((g) => (
+            <details key={g.reason}>
+              <summary>{g.reason} · {g.count} 条{g.count > g.items.length ? `（列出最近 ${g.items.length} 条）` : ""}</summary>
+              <ul>
+                {g.items.map((it) => (
+                  <li key={it.experience_id}>
+                    「{it.quote}」
+                    <span className="meta"> {[it.vehicle, it.date, it.platform].filter(Boolean).join(" · ")} </span>
+                    <a href={it.url} target="_blank" rel="noopener noreferrer" className="meta">原文↗</a>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function stageOf(tasks: Progress["tasks"], types: string[]) {
   let total = 0;
@@ -228,10 +268,12 @@ export default function StudyDetailPage() {
               </p>
             </div>
             {p.status === "done" && (
-              <Link to={`/studies/${studyId}/themes`} className="button">看主题总览 →</Link>
+              p.pipeline === "ideas"
+                ? <Link to={`/studies/${studyId}/ideas`} className="button">看 Idea →</Link>
+                : <Link to={`/studies/${studyId}/themes`} className="button">看主题总览 →</Link>
             )}
           </div>
-          <StudyTabs studyId={studyId} cardCount={p.card_count} />
+          <StudyTabs studyId={studyId} cardCount={p.card_count} ideas={p.pipeline === "ideas"} />
           {p.error_summary && <div className="error-box">{p.error_summary}</div>}
 
           <section className="section">
@@ -243,8 +285,12 @@ export default function StudyDetailPage() {
               {p.status === "running" ? " · 每 3 秒刷新" : ""}
             </p>
             <ol className="stages">
-              {STAGES.filter((s) => !s.xhs || p.xhs).map((s) => {
+              {STAGES.filter((s) => (!s.xhs || p.xhs) && (!s.only || s.only === (p.pipeline ?? "cards"))).map((s, i, shown) => {
                 const st = stageOf(p.tasks, s.types);
+                // 没有自己的任务、后面的阶段却已经开始：结果沿用了之前抽好的（同一条口碑不重复抽取），算完成
+                if (st.total === 0 && shown.slice(i + 1).some((later) => stageOf(p.tasks, later.types).total > 0)) {
+                  st.label = "完成";
+                }
                 return (
                   <li key={s.label} className={`stage stage-${STAGE_CLASS[st.label]}`}>
                     <span className="stage-name">{s.label}</span>
@@ -272,12 +318,28 @@ export default function StudyDetailPage() {
                 {p.notes.theme_cell?.basis_rejected} 条体验模型归了具体场景，但依据在原文里找不到，按没说明场景处理。
               </p>
             )}
-            {p.notes.points && (
+            {p.notes.voices && (
+              <p className="meta">
+                范围与分级：{p.notes.voices.experiences} 条体验里，故事级 {p.notes.voices.story} 条、线索级 {p.notes.voices.clue} 条、
+                评价级 {p.notes.voices.eval} 条（汇成话题小结）
+                {p.notes.voices.skipped ? `，${p.notes.voices.skipped} 条因模型输出不合规没判定` : ""}。
+              </p>
+            )}
+            {p.notes.voices && <FilteredBlock studyId={studyId} notes={p.notes.voices} />}
+            {p.notes.points && p.pipeline !== "ideas" && (
               <p className="meta">
                 {p.notes.points.aspects} 种说法按意思归并成 {p.notes.points.points} 个要点；
                 出卡门槛 {p.notes.points.threshold} 位车主（同一要点、同一方向，范围内共 {p.notes.points.owners} 位车主）。
               </p>
             )}
+            {p.notes.write_idea && (
+              <p className="meta">
+                故事级、线索级的原声按需求合成 {p.notes.write_idea.needs} 个需求，写出 {p.notes.write_idea.written} 条 idea
+                （有故事 {p.notes.write_idea.story}、只有线索 {p.notes.write_idea.clue}）；话题小结 {p.notes.write_idea.topics} 个。
+                {p.notes.write_idea.failed ? ` ${p.notes.write_idea.failed} 条因模型出错没写成。` : ""}
+              </p>
+            )}
+            {p.notes.write_idea?.warning && <p className="warn-line">{p.notes.write_idea.warning}</p>}
             {(p.notes.points?.point_fallback ?? 0) > 0 && (
               <p className="meta">{p.notes.points?.point_fallback} 条体验的说法没能归并（模型输出不合规），按原说法作要点。</p>
             )}

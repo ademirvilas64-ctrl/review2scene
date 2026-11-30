@@ -8,6 +8,7 @@ import type {
   CardDetail,
   CardList,
   EvidencePage,
+  FilteredVoices,
   MergedCardList,
   ReviewDetail,
   StudyMarks,
@@ -24,6 +25,20 @@ export function useStudyCards(studyId: number) {
     queryKey: ["study-cards", studyId],
     queryFn: () => api<CardList>(`/api/studies/${studyId}/cards`),
   });
+}
+
+/** 被挡在外面的原声（v4.15）：研究进度页点开「已过滤」时才取。 */
+export function useFiltered(studyId: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ["filtered", studyId],
+    queryFn: () => api<FilteredVoices>(`/api/studies/${studyId}/filtered`),
+    enabled,
+  });
+}
+
+/** 改座舱 idea 的 3.0 方向（v4.15）：谁都能改，按 idea 身份记。 */
+export async function setIdeaDirection(cardNo: string, direction: string, by: string): Promise<{ direction: string }> {
+  return api(`/api/cards/${encodeURIComponent(cardNo)}/direction`, { method: "POST", body: { direction, by } });
 }
 
 export function useThemes(studyId: number) {
@@ -48,7 +63,7 @@ export function useCard(cardNo: string) {
 }
 
 export interface EvidenceFilter {
-  view: "support" | "counter";
+  view: "support" | "counter" | "evaluation";
   node: string | null;
   veh: number | null;
 }
@@ -156,7 +171,7 @@ export function useMergedCards(studyIds: number[]) {
   });
 }
 
-/** 小红书账号状态、今日额度、场景词表（设置页、发起研究页共用）。 */
+/** 小红书账号状态、今日额度、搜索词表（设置页、发起研究页共用）。 */
 export function useXhsAccount() {
   return useQuery({
     queryKey: ["xhs-account"],

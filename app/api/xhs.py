@@ -82,16 +82,16 @@ class WordsIn(BaseModel):
 
 @router.put("/words", dependencies=[AdminDep])
 async def set_words(body: WordsIn) -> dict:
-    """场景词表：每款车搜「车型名」和「车型名 + 每个场景词」。去掉空白和重复。"""
+    """搜索词表：每款车搜「车型名 + 每个词」（v4.15）。去掉空白和重复。"""
     words: list[str] = []
     for w in body.words:
         w = " ".join(w.split())
         if len(w) > 20:
-            raise HTTPException(400, f"场景词「{w[:20]}…」太长，最多 20 个字")
+            raise HTTPException(400, f"搜索词「{w[:20]}…」太长，最多 20 个字")
         if w and w not in words:
             words.append(w)
     if not words:
-        raise HTTPException(400, "至少留一个场景词")
+        raise HTTPException(400, "至少留一个搜索词")
     async with await aconnect() as conn:
         await conn.execute(
             "UPDATE run_params SET value=%s, updated_at=now() WHERE key='xhs_scene_words'",

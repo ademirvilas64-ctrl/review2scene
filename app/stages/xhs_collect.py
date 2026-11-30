@@ -29,13 +29,14 @@ logger = logging.getLogger(__name__)
 PLATFORM = "xiaohongshu"
 FETCH_TYPES = ("xhs_search", "xhs_detail")   # 用账号的任务，worker 里排一条队
 TASK_TYPES = FETCH_TYPES + ("xhs_screen",)
-DEFAULT_SCENE_WORDS = ["家庭长途", "家庭短途", "家庭日常接送", "工作", "商务", "城市休闲", "户外探索", "车内独处"]
+# 搜索词（PLAN §5.2 ⑥ v4.15）：车主自己会写的话。v4.13 是 8 个用车场景分类词外加只搜车型名，招来的多是销售号和晒车帖
+DEFAULT_SCENE_WORDS = ["真实感受", "用了半年", "吐槽", "长途自驾", "带娃", "带爸妈", "接客户", "车里午休", "冬天用车"]
 
 
 # ── 搜索词与分配（纯函数）────────────────────────────────────────────────────
 
 def scene_words(params: dict[str, str]) -> list[str]:
-    """设置页的场景词表（JSON 数组）；读不出来就用默认 8 个。"""
+    """设置页的搜索词表（JSON 数组）；读不出来就用默认的 9 个。"""
     try:
         words = json.loads(params.get("xhs_scene_words") or "")
     except (TypeError, ValueError):
@@ -60,8 +61,8 @@ def default_search_name(brand: str | None, name: str) -> str:
 
 
 def build_queries(name: str, words: list[str]) -> list[tuple[int, str | None, str]]:
-    """一款车的搜索词：[(序号, 场景词, 搜索词)]，第一条只搜车型名。"""
-    return [(0, None, name)] + [(i, w, f"{name} {w}") for i, w in enumerate(words, start=1)]
+    """一款车的搜索词：[(序号, 词, 搜索词)]，每个词搜「车型名 + 词」（v4.15 起不再只搜车型名）。"""
+    return [(i, w, f"{name} {w}") for i, w in enumerate(words, start=1)]
 
 
 def allocate(notes: list[dict[str, Any]], queries: list[str], cap: int) -> tuple[list[str], list[str]]:

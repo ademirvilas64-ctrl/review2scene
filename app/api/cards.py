@@ -1,6 +1,9 @@
 """场景卡详情、指向它的口碑（证据）列表、本卡证据 CSV（PLAN §7.4–§7.6）。
 
 所有引文位置在这里从 Python 字符下标换算成 UTF-16 下标再输出（PLAN §7.1）。
+
+v4.15：座舱 idea 和场景卡同表（kind = idea），详情另带用户需求、解法、草稿 7 栏、3.0 方向（用户改过的优先）、
+全部车主原声（主线车主在前）和也支持这一点的评价；草稿页可以改 3.0 方向（按 idea 身份记，重算后不丢）。
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from urllib.parse import quote as urlquote
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from app.api.common import PLATFORM_NAMES, mask_nickname, resolve_card, short_label
 from app.db import aconnect
@@ -19,13 +23,16 @@ from app.export import load_platform_owners, load_voices, review_url, to_csv
 from app.scenes import basis_label, group_scene, no_scene, scene_text
 from app.marks import card_kind
 from app.stages.quotes import ROLE_PRIORITY, snippet
-from app.taxonomy import FIELD_NAMES, domain_of, scene_label
+from app.taxonomy import AGENT_DIRECTIONS, FIELD_NAMES, UNDECIDED_DIRECTION, domain_of, scene_label
 
 router = APIRouter()
 
 ROLES = ("情境", "触点", "体验", "原因", "影响", "对照", "应对")
 PAGE_SIZE = 50
 VOICES_SUPPORT, VOICES_COUNTER = 5, 3  # 用户原声：默认露出 2 + 1 条，「再看」再多 3 + 2 条
+IDEA_VOICES, IDEA_EVALS = 60, 20       # 座舱 idea 的草稿页：车主原声全列（主线车主在前），评价证据最多 20 条
+DRAFT_LABELS = {"who": "谁", "when": "什么时候", "stuck": "卡在哪", "cope": "怎么变通", "pain": "痛点",
+                "expect": "期望的结果", "after": "解决后的样子"}
 
 
 @router.get("/{key}")
@@ -39,8 +46,12 @@ async def card_detail(key: str) -> dict[str, Any]:
                    c.other_roles, c.other_seats, c.story, c.pain, c.insight, c.feature_logic, c.title, c.source,
                    c.value_theme, c.user_value, c.card_type, c.product_subcategory, c.product_family, c.category,
                    c.relation, c.relation_refs, c.review_count, c.owner_count, c.counter_count, c.no_scene_count,
-                   c.first_post, c.last_post, c.issues, c.point, c.point_owner_count, c.scene_note
-            FROM cards c JOIN studies st ON st.id = c.study_id WHERE c.id=%s
+                   c.first_post, c.last_post, c.issues, c.point, c.point_owner_count, c.scene_note,
+                   c.kind, c.need, c.solutions, coalesce(d.direction, c.agent_direction), c.evidence_level,
+                   c.also_scenes, c.main_review_id, c.eval_count, c.draft, d.direction IS NOT NULL
+            FROM cards c JOIN studies st ON st.id = c.study_id
+            LEFT JOIN idea_directions d ON d.study_id = c.study_id AND d.ident = c.ident
+            WHERE c.id=%s
             """,
             (ref["id"],),
         )
@@ -90,13 +101,19 @@ async def card_detail(key: str) -> dict[str, Any]:
             {"no": a, "short": short_label(b), "title": t, "scene": scene_text(m, sub, st), "owners": n}
             for a, b, t, m, sub, st, n in await cur.fetchall()
         ]
-        # 用户原声（v4.14）：和导出的典型原声同一套挑法，多取几条给「再看」
-        voices = (await load_voices(conn, [ref["id"]], support=VOICES_SUPPORT, counter=VOICES_COUNTER)).get(ref["id"], {})
+        is_idea = r[41] == "idea"
+        # 用户原声（v4.14）：和导出的典型原声同一套挑法，多取几条给「再看」；座舱 idea 全列（主线车主在前）
+        voices = (await load_voices(
+            conn, [ref["id"]], support=IDEA_VOICES if is_idea else VOICES_SUPPORT,
+            counter=0 if is_idea else VOICES_COUNTER, evaluation=IDEA_EVALS if is_idea else 0,
+        )).get(ref["id"], {})
 
     (card_no, short_no, study_id, study_short, theme, polarity, direction, aspect, market, positioning, main_scene,
      sub_scene, stage, main_role, main_seat, other_roles, other_seats, story, pain, insight, feature_logic, title,
      source, value_theme, user_value, card_type, subcat, family, category, relation, relation_refs, review_count,
-     owner_count, counter_count, no_scene_count, first_post, last_post, issues, point, point_owners, scene_note) = r
+     owner_count, counter_count, no_scene_count, first_post, last_post, issues, point, point_owners, scene_note,
+     kind, need, solutions, agent_direction, evidence_level, also_scenes, main_review_id, eval_count, draft,
+     direction_changed) = r
 
     blocks = [b.strip() for b in (story or "").split("\n\n") if b.strip()]
     body = blocks[1:] if blocks and blocks[0].startswith("[") else blocks
@@ -119,8 +136,9 @@ async def card_detail(key: str) -> dict[str, Any]:
         "study": {"id": study_id, "short_id": study_short},
         "theme": theme, "polarity": polarity, "direction": direction, "aspect": aspect,
         "point": point, "point_owners": point_owners, "versions": versions,
-        # 卡的种类：scene 场景卡（主题 × 场景，v4.11）| general 通用卡 | legacy v4.10 前按要点拆场景版本的卡
-        "kind": card_kind(main_scene, point, scene_note),
+        # 卡的种类：idea 座舱 idea（v4.15）| scene 场景卡（主题 × 场景，v4.11）| general 通用卡
+        # | legacy v4.10 前按要点拆场景版本的卡
+        "kind": "idea" if is_idea else card_kind(main_scene, point, scene_note),
         "scene_points": (scene_note or {}).get("points") or [],
         "scene": group_scene(main_scene), "no_scene": no_scene(main_scene, scene_note, owner_count),
         "scene_note": _scene_note(scene_note or {}),
@@ -136,9 +154,30 @@ async def card_detail(key: str) -> dict[str, Any]:
         "first_post": first_post, "last_post": last_post,
         "relation": relation, "relation_refs": relation_refs or [],
         "issues": issues or [],
-        "voices": {kind: [_voice(v, nodes) for v in voices.get(kind, [])] for kind in ("support", "counter")},
+        "voices": {k: [_voice(v, nodes) for v in voices.get(k, [])] for k in ("support", "counter", "evaluation")},
+        "idea": _idea(need, solutions, agent_direction, direction_changed, evidence_level, also_scenes, main_review_id,
+                      eval_count, draft) if is_idea else None,
         "prev": neighbor(siblings[index - 1]) if index > 0 else None,
         "next": neighbor(siblings[index + 1]) if index + 1 < len(siblings) else None,
+    }
+
+
+def _idea(need: str | None, solutions: list | None, direction: str | None, changed: bool, evidence: str | None,
+          also: list | None, main_review_id: int | None, eval_count: int, draft: dict | None) -> dict[str, Any]:
+    """座舱 idea 的部分：用户需求、解法、3.0 方向、证据、也出现在的场景、草稿 7 栏（原话的那几栏带主线车主的口碑 id）。"""
+    rows = []
+    for key, label in DRAFT_LABELS.items():
+        cell = (draft or {}).get(key) or {}
+        rows.append({
+            "key": key, "label": label, "text": cell.get("text") or "", "source": cell.get("source") or "",
+            "review_id": main_review_id if cell.get("source") == "原话" else None,
+        })
+    return {
+        "need": need or "", "solutions": [s.get("text", "") for s in solutions or [] if s.get("text")],
+        "direction": direction or UNDECIDED_DIRECTION, "direction_changed": changed,
+        "directions": [*AGENT_DIRECTIONS, UNDECIDED_DIRECTION],
+        "evidence": evidence or "clue", "also_scenes": also or [], "main_review_id": main_review_id,
+        "eval_count": eval_count, "draft": rows,
     }
 
 
@@ -194,7 +233,7 @@ async def _node_labels(conn, card_id: int) -> dict[str, dict[str, str]]:
 @router.get("/{key}/evidence")
 async def card_evidence(
     key: str,
-    view: str = Query("support", pattern="^(support|counter)$"),
+    view: str = Query("support", pattern="^(support|counter|evaluation)$"),
     node: str | None = None,
     vehicle: list[int] = Query(default=[]),
     cursor: int = 0,
@@ -331,3 +370,31 @@ async def card_evidence_csv(key: str, nickname: bool = False) -> Response:
         content=to_csv(headers, out), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename=\"evidence.csv\"; filename*=UTF-8''{urlquote(filename)}"},
     )
+
+
+class DirectionIn(BaseModel):
+    direction: str = Field(min_length=1, max_length=20)
+    by: str = Field(default="", max_length=80)
+
+
+@router.post("/{key}/direction")
+async def set_direction(key: str, body: DirectionIn) -> dict[str, Any]:
+    """改座舱 idea 的 3.0 方向（v4.15）：谁都能改，按「研究 + idea 身份」记，重算后照样生效。"""
+    if body.direction not in (*AGENT_DIRECTIONS, UNDECIDED_DIRECTION):
+        raise HTTPException(400, "方向只能从 3.0 的 8 个方向里选，或者「待定」")
+    async with await aconnect() as conn:
+        ref = await resolve_card(conn, key)
+        cur = await conn.execute("SELECT kind, ident, agent_direction FROM cards WHERE id=%s", (ref["id"],))
+        kind, ident, original = await cur.fetchone()
+        if kind != "idea":
+            raise HTTPException(400, "只有座舱 idea 有 3.0 方向")
+        if body.direction == original:
+            await conn.execute("DELETE FROM idea_directions WHERE study_id=%s AND ident=%s", (ref["study_id"], ident))
+        else:
+            await conn.execute(
+                "INSERT INTO idea_directions (study_id, ident, direction, changed_by) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (study_id, ident) DO UPDATE SET direction=EXCLUDED.direction, "
+                "changed_by=EXCLUDED.changed_by, changed_at=now()",
+                (ref["study_id"], ident, body.direction, body.by.strip()),
+            )
+    return {"direction": body.direction, "changed": body.direction != original}

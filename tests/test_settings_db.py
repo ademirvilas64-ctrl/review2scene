@@ -162,13 +162,15 @@ def test_connection_test_explains_failures(client, monkeypatch):
 
 
 def test_xiaohongshu_account_words_and_new_study(client):
-    """小红书（v4.13）：账号状态公开可读；改场景词要口令；没绑定不能勾小红书；勾了每款车建 1 + 场景词个搜索词。"""
+    """小红书（v4.13）：账号状态公开可读；改搜索词要口令；没绑定不能勾小红书；勾了每款车每个词建一个搜索词
+    （v4.15 起是车主自己会写的 9 个词，不再只搜车型名）。"""
     mid = _setup_model(client)
     assert client.put("/api/settings/roles/extract", headers=H, json={"primary_model": mid}).status_code == 200
 
     account = client.get("/api/xhs/account").json()
     assert account["state"] == "unbound" and account["state_label"] == "未绑定"
-    assert len(account["scene_words"]) == 8 and account["remaining"] == account["daily_cap"] == 300
+    assert len(account["scene_words"]) == 9 and account["remaining"] == account["daily_cap"] == 300
+    assert "接客户" in account["scene_words"]
     assert client.put("/api/xhs/words", json={"words": ["家庭长途"]}).status_code == 401
     r = client.put("/api/xhs/words", headers=H, json={"words": [" 家庭长途 ", "工作", "工作", ""]})
     assert r.status_code == 200 and r.json()["scene_words"] == ["家庭长途", "工作"]
@@ -194,14 +196,16 @@ def test_xiaohongshu_account_words_and_new_study(client):
         tasks = conn.execute("SELECT task_type, count(*) FROM tasks WHERE study_id=%s GROUP BY 1 ORDER BY 1",
                              (study_id,)).fetchall()
         names = conn.execute("SELECT xhs_search_names FROM studies WHERE id=%s", (study_id,)).fetchone()[0]
-    assert queries == [(0, None, "蔚来ES8"), (1, "家庭长途", "蔚来ES8 家庭长途"), (2, "工作", "蔚来ES8 工作")]
-    assert tasks == [("fetch_list", 1), ("xhs_search", 3)] and names == {"7": "蔚来ES8"}
+    assert queries == [(1, "家庭长途", "蔚来ES8 家庭长途"), (2, "工作", "蔚来ES8 工作")]
+    assert tasks == [("fetch_list", 1), ("xhs_search", 2)] and names == {"7": "蔚来ES8"}
     progress = client.get(f"/api/studies/{study_id}/progress").json()
-    assert progress["xhs"]["searched"] == 0 and len(progress["xhs"]["queries"]) == 3
+    assert progress["xhs"]["searched"] == 0 and len(progress["xhs"]["queries"]) == 2
+    # v4.15 起新发起的研究出座舱 idea
+    assert progress["pipeline"] == "ideas"
     assert client.get(f"/api/xhs/studies/{study_id}/notes").json()["items"] == []
 
     # 改了搜索用的车型名
     r = client.post("/api/studies", json={**body, "xhs_names": ["  ES8 新款 "]})
     with psycopg.connect(TEST_URL, autocommit=True) as conn:
-        first = conn.execute("SELECT query FROM xhs_queries WHERE study_id=%s AND seq=0", (r.json()["id"],)).fetchone()
-    assert first == ("ES8 新款",)
+        first = conn.execute("SELECT query FROM xhs_queries WHERE study_id=%s AND seq=1", (r.json()["id"],)).fetchone()
+    assert first == ("ES8 新款 家庭长途",)

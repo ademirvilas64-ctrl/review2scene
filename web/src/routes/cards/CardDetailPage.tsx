@@ -16,6 +16,7 @@ import { isTyping } from "../../lib/keys";
 import { rememberLastCard } from "../../lib/scrollMemory";
 import { sourcesText } from "../../lib/platforms";
 import { DEFAULT_DETAIL, detailSearch, parseDetail, type DetailState } from "../../lib/urlState";
+import IdeaDetail from "./IdeaDetail";
 
 /**
  * 场景依据 / 场景说明（PLAN §7.3 v4.10）：归到具体场景的卡列出依据（原文句子点一下跳到原文高亮处，或购车用途）；
@@ -84,9 +85,11 @@ export default function CardDetailPage() {
   const { data: marks } = useStudyMarks([studyId]);
   const location = useLocation();
   // 从哪个列表点进来的（入库候选、合并查看、带筛选的场景卡列表）；直接打开链接时回这个研究的场景卡列表
+  // （座舱 idea 回 Idea 页，v4.15）
   const back = (location.state as { from?: string } | null)?.from;
   const linkState = back ? { from: back } : undefined;
-  const listUrl = back ?? `/studies/${studyId}/cards`;
+  const isIdeaPath = location.pathname.includes("/ideas/");
+  const listUrl = back ?? `/studies/${studyId}/${isIdeaPath || card?.kind === "idea" ? "ideas" : "cards"}`;
   // 返回列表时回到原来的位置；翻过上一张 / 下一张的，停在最后看的这张（v4.14）
   const backState = { restoreScroll: true };
   useEffect(() => {
@@ -117,6 +120,22 @@ export default function CardDetailPage() {
         <div className="error-box">{error ? (error as Error).message : "场景卡不存在"}</div>
         <p><Link to={listUrl} state={backState}>← 回到场景卡列表</Link></p>
       </main>
+    );
+  }
+
+  if (card.kind === "idea" && card.idea) {
+    return (
+      <IdeaDetail
+        key={card.no}
+        card={card}
+        studyId={studyId}
+        state={state}
+        setState={setState}
+        mark={marks?.marks.find((m) => m.card_id === card.id)}
+        listUrl={listUrl}
+        backState={backState}
+        linkState={linkState}
+      />
     );
   }
 

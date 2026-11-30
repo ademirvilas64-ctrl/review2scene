@@ -29,6 +29,9 @@ export default function App() {
         <Route path="/studies/:id/themes" element={<ThemesPage />} />
         <Route path="/studies/:id/cards" element={<CardListPage />} />
         <Route path="/studies/:id/cards/:cardNo" element={<CardDetailPage />} />
+        {/* 出座舱 idea 的研究（v4.15）：Idea 页和草稿页，和场景卡共用页面组件 */}
+        <Route path="/studies/:id/ideas" element={<CardListPage />} />
+        <Route path="/studies/:id/ideas/:cardNo" element={<CardDetailPage />} />
         <Route path="/cards" element={<MergedCardsPage />} />
         <Route path="/candidates" element={<CandidatesPage />} />
         <Route path="/settings" element={<SettingsPage />} />

@@ -26,6 +26,9 @@ export default function EvidencePanel({
   const items = query.data?.pages.flatMap((p) => p.items) ?? [];
   const first = query.data?.pages[0];
   const counter = state.view === "counter";
+  // 座舱 idea（v4.15）：另一个页签是「也支持这一点的评价」，不是反向声音；节点是时刻、卡在哪、怎么变通、原话
+  const idea = card.kind === "idea";
+  const evaluation = state.view === "evaluation";
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
 
   const loadMore = useCallback(() => {
@@ -55,24 +58,39 @@ export default function EvidencePanel({
   return (
     <div className="ev-panel">
       <div className="ev-bar">
-        <div className="seg" role="group" aria-label="支撑或反向">
-          <button
-            className={counter ? "" : "on"}
-            onClick={() => setState({ view: "support", node: null, review: null })}
-          >
-            支持 {card.review_count}
-          </button>
-          <button
-            className={counter ? "on" : ""}
-            onClick={() => setState({ view: "counter", node: null, review: null })}
-            disabled={card.counter_count === 0}
-          >
-            反向声音 {card.counter_count}
-          </button>
-        </div>
-        {!counter && first && (
+        {idea ? (
+          <div className="seg" role="group" aria-label="车主原声或评价">
+            <button className={evaluation ? "" : "on"} onClick={() => setState({ view: "support", node: null, review: null })}>
+              车主原声 {card.review_count}
+            </button>
+            <button
+              className={evaluation ? "on" : ""}
+              onClick={() => setState({ view: "evaluation", node: null, review: null })}
+              disabled={!card.idea?.eval_count}
+            >
+              也支持这一点的评价 {card.idea?.eval_count ?? 0}
+            </button>
+          </div>
+        ) : (
+          <div className="seg" role="group" aria-label="支撑或反向">
+            <button
+              className={counter ? "" : "on"}
+              onClick={() => setState({ view: "support", node: null, review: null })}
+            >
+              支持 {card.review_count}
+            </button>
+            <button
+              className={counter ? "on" : ""}
+              onClick={() => setState({ view: "counter", node: null, review: null })}
+              disabled={card.counter_count === 0}
+            >
+              反向声音 {card.counter_count}
+            </button>
+          </div>
+        )}
+        {!counter && !evaluation && first && (
           <div className="chip-row" role="group" aria-label="按拆招节点筛选">
-            <span className="chip-label">拆招</span>
+            <span className="chip-label">{idea ? "原话" : "拆招"}</span>
             <button className={`chip${state.node ? "" : " on"}`} onClick={() => setState({ node: null, review: null }, true)}>
               全部
             </button>

@@ -331,7 +331,7 @@ async def run_points(study_id: int, settings: Settings, semaphore=None) -> dict[
             SELECT e.id, e.theme, e.aspect, e.touchpoint, e.direction,
                    coalesce(r.author_id, r.username, 'review:' || r.id)
             FROM experiences e JOIN reviews r ON r.id = e.review_id
-            WHERE e.study_id = %s AND e.theme IS NOT NULL
+            WHERE e.study_id = %s AND e.theme IS NOT NULL AND e.in_scope IS NOT FALSE  -- 范围外的不归要点（v4.15）
             ORDER BY e.id
             """,
             (study_id,),

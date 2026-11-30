@@ -48,7 +48,8 @@ export default function ReviewReader({
       const index = targets.indexOf(h);
       const list = map.get(h.section) ?? [];
       list.push({
-        start: h.start, end: h.end, key: h.key, role: h.role, kind: h.kind,
+        // 也支持这一点的评价（座舱 idea，v4.15）按支持的样子上色
+        start: h.start, end: h.end, key: h.key, role: h.role, kind: h.kind === "counter" ? "counter" : "support",
         label: h.kind === "counter" ? "反向" : h.label, hit: index >= 0 ? index : undefined,
       });
       map.set(h.section, list);

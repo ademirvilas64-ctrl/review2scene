@@ -1,6 +1,6 @@
 # 口碑场景工坊（review2scene）
 
-团队自助平台：输入车型 → 抓取车主口碑 → 抽取四类体验与拆招引文 → 按智能座舱场景库的结构产出场景卡 → 溯源召回原文 → 导出入库。部署在公司应用平台（mdou2，https://review2scene--mdou2.modelbest.co），公司网络或 VPN 下打开即用，不设登录；设置页凭管理员口令，小红书账号归属绑定它的浏览器（PLAN v4.6、v4.9）。
+团队自助平台：输入车型 → 抓取车主口碑 → 抽取四类体验与拆招引文 → 筛掉座舱以外的事、给原声分级 → 合并需求、写草稿和座舱 idea（用户需求 + 解决方案，按 10 个用车场景分组；v4.15 起，之前的研究仍是场景卡）→ 溯源召回原文 → 导出入库。部署在公司应用平台（mdou2，https://review2scene--mdou2.modelbest.co），公司网络或 VPN 下打开即用，不设登录；设置页凭管理员口令，小红书账号归属绑定它的浏览器（PLAN v4.6、v4.9）。
 
 ## 依据
 - `docs/PLAN.md` 是唯一依据。设计要变：先改 PLAN.md 并告诉用户，再改代码。
@@ -49,6 +49,7 @@
 - 后端测试：`uv run pytest -q`
   - 要数据库的测试（端到端流水线、任务队列）默认跳过：起一个临时 Postgres、设 `TEST_DATABASE_URL`（库名必须含 test，会被清空）再跑，命令见 `tests/test_pipeline_db.py` 开头
 - 用车场景判定的回归样例（PLAN §6.4 v4.10）：改了判定提示词（`app/stages/theme_cell.py` 的 SCENE_PROMPT、SCENE_SIGNALS）就要用真实模型重跑：`docker compose -f deploy/compose.yaml --env-file .env exec worker python -m app.scene_eval`（先 build_local 让容器里是新代码），全部对上后把打印的指纹写进 `app/vocab/scene_cases.json` 的 `passed_prompt_sha`；没更新时 `tests/test_scene_rules.py` 报错
+- 原声范围与分级的考题（PLAN §6.9 v4.15，74 条用户打过标的片段）：改了 `app/stages/voices.py` 的 VOICE_PROMPT 就要用真实模型重跑：`docker compose -f deploy/compose.yaml --env-file .env exec worker python -m app.voice_eval`，各项过线后把打印的指纹写进 `app/vocab/voice_cases.json` 的 `passed_prompt_sha`；没更新时 `tests/test_voice_rules.py` 报错
 - 前端测试：`npm --prefix web test`（高亮与引文一致性和后端共用 `tests/fixtures/highlight_cases.json`）
 - 前端构建：`npm --prefix web run build`（依赖用 `--registry=https://registry.npmmirror.com` 安装）
 - 飞书标签有增减：标签底表下载成 Excel 后 `uv run python -I app/tags_import.py <xlsx> app/vocab/feishu_tags.json`，提交生成的 JSON

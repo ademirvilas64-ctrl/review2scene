@@ -1,4 +1,7 @@
-"""多研究合并查看 API（PLAN §7.10 v4.12）：把几个研究的全部卡放到一页里看，排列和单个研究一样。"""
+"""多研究合并查看 API（PLAN §7.10 v4.12）：把几个研究的全部卡放到一页里看，排列和单个研究一样。
+
+v4.15：出 idea 的研究给的是座舱 idea（cards.kind = idea），前端按 10 个用车场景分组；话题小结一起带上。
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from app.api.studies import _series_names, card_list_payload, export_response, load_card_list
+from app.api.studies import _series_names, card_list_payload, export_response, load_card_list, load_topics
 from app.db import aconnect
 from app.export import load_cards
 
@@ -27,7 +30,9 @@ def study_ids(text: str) -> list[int]:
 
 
 async def _studies(conn, ids: list[int]) -> list[tuple]:
-    cur = await conn.execute("SELECT id, short_id, status, series_ids FROM studies WHERE id = ANY(%s)", (ids,))
+    cur = await conn.execute(
+        "SELECT id, short_id, status, series_ids, pipeline FROM studies WHERE id = ANY(%s)", (ids,),
+    )
     found = {r[0]: r for r in await cur.fetchall()}
     return [found[i] for i in ids if i in found]  # 不存在的研究跳过
 
@@ -41,6 +46,7 @@ async def merged_cards(studies: str = "") -> dict:
             raise HTTPException(404, "研究不存在")
         names = await _series_names(conn, sorted({s for r in rows for s in r[3]}))
         items, themes, sections = await load_card_list(conn, [r[0] for r in rows])
+        topics = await load_topics(conn, [r[0] for r in rows if r[4] == "ideas"])
     counts: dict[int, int] = {}
     for item in items:
         counts[item["study_id"]] = counts.get(item["study_id"], 0) + 1
@@ -48,11 +54,12 @@ async def merged_cards(studies: str = "") -> dict:
     return {
         "studies": [
             {"id": r[0], "short_id": r[1], "status": r[2], "cards": counts.get(r[0], 0),
-             "vehicles": [names.get(s, str(s)) for s in r[3]]}
+             "vehicles": [names.get(s, str(s)) for s in r[3]], "pipeline": r[4]}
             for r in rows
         ],
         **payload,
         "notes": {},  # 各研究的出卡说明不在合并页显示
+        "topics": topics,
     }
 
 

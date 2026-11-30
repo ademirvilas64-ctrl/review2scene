@@ -4,6 +4,7 @@
 - 单个主题：每个要点的正负车主数和代表原话、对应的卡；场景分布（v4.10 起按用车场景）。
 - 按需求类别汇总（v4.10）：每个价值主题的卡数（正向 / 负向）、覆盖车主、主要来自哪些主题。
 车主数按 PLAN §7.1 去重（汽车之家用户 ID，没有时按昵称）。要点归并之前的老研究没有要点，按说法算。
+v4.15：不属于座舱里的事的体验（范围外）不算进来；出 idea 的研究里主题总览只作背景。
 """
 
 from __future__ import annotations
@@ -57,7 +58,7 @@ async def theme_overview(study_id: int) -> dict[str, Any]:
             f"""
             SELECT count(*), count(DISTINCT e.review_id), count(DISTINCT {OWNER})
             FROM experiences e JOIN reviews r ON r.id = e.review_id
-            WHERE e.study_id = %s AND e.theme IS NOT NULL
+            WHERE e.study_id = %s AND e.theme IS NOT NULL AND e.in_scope IS NOT FALSE
             """,
             (study_id,),
         )
@@ -75,7 +76,7 @@ async def theme_overview(study_id: int) -> dict[str, Any]:
                    count(*) FILTER (WHERE e.main_scene IS NOT NULL),
                    count(DISTINCT {POINT})
             FROM experiences e JOIN reviews r ON r.id = e.review_id
-            WHERE e.study_id = %s AND e.theme IS NOT NULL
+            WHERE e.study_id = %s AND e.theme IS NOT NULL AND e.in_scope IS NOT FALSE
             GROUP BY e.theme
             """,
             (study_id,),
@@ -85,7 +86,7 @@ async def theme_overview(study_id: int) -> dict[str, Any]:
             f"""
             SELECT theme, count(*) FROM (
                 SELECT e.theme FROM experiences e JOIN reviews r ON r.id = e.review_id
-                WHERE e.study_id = %s AND e.theme IS NOT NULL
+                WHERE e.study_id = %s AND e.theme IS NOT NULL AND e.in_scope IS NOT FALSE
                 GROUP BY e.theme, {POINT}, e.direction
                 HAVING count(DISTINCT {OWNER}) >= %s
             ) g GROUP BY theme
@@ -172,7 +173,7 @@ async def theme_detail(study_id: int, name: str) -> dict[str, Any]:
         study = await _study(conn, study_id)
         cur = await conn.execute(
             f"SELECT count(DISTINCT {OWNER}) FROM experiences e JOIN reviews r ON r.id = e.review_id "
-            "WHERE e.study_id = %s AND e.theme IS NOT NULL",
+            "WHERE e.study_id = %s AND e.theme IS NOT NULL AND e.in_scope IS NOT FALSE",
             (study_id,),
         )
         threshold = await _threshold(study["notes"], (await cur.fetchone())[0])
@@ -181,7 +182,7 @@ async def theme_detail(study_id: int, name: str) -> dict[str, Any]:
             f"""
             SELECT {POINT}, e.direction, count(DISTINCT {OWNER}), count(*)
             FROM experiences e JOIN reviews r ON r.id = e.review_id
-            WHERE e.study_id = %s AND e.theme = %s
+            WHERE e.study_id = %s AND e.theme = %s AND e.in_scope IS NOT FALSE
             GROUP BY 1, 2
             """,
             (study_id, name),
@@ -196,7 +197,7 @@ async def theme_detail(study_id: int, name: str) -> dict[str, Any]:
             FROM experiences e
             JOIN experience_nodes n ON n.experience_id = e.id AND n.role = '体验'
             JOIN reviews r ON r.id = e.review_id
-            WHERE e.study_id = %s AND e.theme = %s
+            WHERE e.study_id = %s AND e.theme = %s AND e.in_scope IS NOT FALSE
             ORDER BY 1, 2, (char_length(n.quote) BETWEEN 8 AND 60) DESC,
                      r.helpful_count DESC NULLS LAST, e.id
             """,
@@ -213,7 +214,7 @@ async def theme_detail(study_id: int, name: str) -> dict[str, Any]:
             f"""
             SELECT e.main_scene, count(DISTINCT {OWNER})
             FROM experiences e JOIN reviews r ON r.id = e.review_id
-            WHERE e.study_id = %s AND e.theme = %s
+            WHERE e.study_id = %s AND e.theme = %s AND e.in_scope IS NOT FALSE
             GROUP BY 1 ORDER BY 2 DESC, 1 NULLS FIRST
             """,
             (study_id, name),

@@ -1,4 +1,4 @@
-/** 设置页的两节（PLAN §5.2 v4.13）：小红书账号（状态、扫码绑定、解绑、今日额度）、小红书搜索（场景词表、上限）。 */
+/** 设置页的两节（PLAN §5.2 v4.13）：小红书账号（状态、扫码绑定、解绑、今日额度）、小红书搜索（搜索词表、上限；v4.15 起是车主自己会写的话）。 */
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -146,10 +146,10 @@ export function XhsSearchSection({ params, isAdmin, onRefresh }: { params: Param
   return (
     <Section
       title="小红书搜索"
-      hint="每款车搜「车型名」和「车型名 + 每个场景词」，综合排序、只要图文、只取首屏。搜索词只决定搜到什么，不决定算什么场景。"
+      hint="每款车搜「车型名 + 每个词」，综合排序、只要图文、只取首屏。用车主自己会写的话，少招销售号；搜索词只决定搜到什么，不决定算什么场景。"
     >
       <div className="kv">
-        <span className="meta">场景词</span>
+        <span className="meta">搜索词</span>
         {editing ? (
           <span>
             <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={6} style={{ maxWidth: 320 }} />
@@ -171,7 +171,7 @@ export function XhsSearchSection({ params, isAdmin, onRefresh }: { params: Param
           </span>
         )}
         <span className="meta">示例</span>
-        <span className="meta">{words.length ? `蔚来ES8、蔚来ES8 ${words[0]}…共 ${words.length + 1} 个搜索词` : ""}</span>
+        <span className="meta">{words.length ? `蔚来ES8 ${words[0]}…共 ${words.length} 个搜索词` : ""}</span>
       </div>
       <div style={{ marginTop: 12 }}>
         <ParamsTable

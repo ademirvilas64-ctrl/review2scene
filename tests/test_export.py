@@ -7,7 +7,8 @@ import json
 from openpyxl import load_workbook
 
 from app.export import (
-    EXTRA_COLUMNS, FEISHU_COLUMNS, MARK_COLUMNS, VOICE_COLUMNS, append_headers, append_rows, card_row, main_headers,
+    EXTRA_COLUMNS, FEISHU_COLUMNS, IDEA_COLUMNS, MARK_COLUMNS, VOICE_COLUMNS, append_headers, append_rows, card_row,
+    main_headers,
     missing_required, pick_voices, split_cards, stories_json, to_csv, to_xlsx, voice_text,
 )
 from app.taxonomy import FIELD_NAMES
@@ -47,8 +48,9 @@ def test_columns_cover_26_fields_in_feishu_names():
     headers = main_headers(False)
     for name in ("市场级别", "车型定位", "用车场景", "子场景（可拓展）", "用车阶段", "用户价值KANO", "类别", "产品族"):
         assert name in headers
-    # 26 个字段在最前，后面依次是辅助列、典型原声；标记信息只有入库候选的导出带；昵称勾了才有，在最后
-    assert headers == [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + VOICE_COLUMNS
+    # 26 个字段在最前，后面依次是辅助列、座舱 idea 的三列（v4.15）、典型原声；标记信息只有入库候选的导出带；
+    # 昵称勾了才有，在最后
+    assert headers == [h for h, _ in FEISHU_COLUMNS] + EXTRA_COLUMNS + IDEA_COLUMNS + VOICE_COLUMNS
     assert main_headers(False, marks=True) == headers + MARK_COLUMNS
     assert "车主昵称" not in headers and main_headers(True)[-1] == "车主昵称"
     assert main_headers(True, marks=True)[-4:] == MARK_COLUMNS + ["车主昵称"]
@@ -264,3 +266,38 @@ def test_missing_required_ignores_optional_columns():
     # 可选列全空也不算缺
     only_optional = [("" if h in ("子场景（可拓展）", "用车阶段", "用户价值KANO", "原因") else "x") for h in headers]
     assert missing_required(headers, only_optional) == []
+
+
+def test_idea_row_values():
+    """座舱 idea（v4.15）：同样的 26 列；体验类型写「座舱 idea」，要点写用户需求，场景说明写主线车主的时刻原话和
+    也出现在的场景，另有 3.0 方向、其他解法、证据三列；这三列场景卡留空、不算缺必填。"""
+    idea = sample_card(
+        kind="idea", need="饭局后叫代驾，后备箱要当场腾空，需要更好地管理车里的物品",
+        solutions=[{"text": "饭局当天提前提醒腾出后备箱"}, {"text": "车内物品分区记录"}, {"text": "代驾模式一键整理"}],
+        agent_direction="座舱空间服务", evidence_level="story",
+        also_scenes=[{"scene": "工作 - 正式商务接送", "owners": 1}],
+        draft={"when": {"text": "经常喊代驾的时候", "source": "原话"}, "pain": {"text": "要当场挪东西", "source": "推导"}},
+    )
+    headers = main_headers(False)
+    row = dict(zip(headers, card_row(idea, False)))
+    assert row["体验类型"] == "座舱 idea"
+    assert row["要点"] == idea["need"]
+    assert row["场景说明"] == "主线车主：「经常喊代驾的时候」；也出现在：工作 - 正式商务接送 1 位"
+    assert row["3.0 方向"] == "座舱空间服务" and row["证据"] == "有故事"
+    assert row["其他解法"] == "2. 车内物品分区记录\n3. 代驾模式一键整理"
+    card = dict(zip(headers, card_row(sample_card(), False)))
+    assert card["3.0 方向"] == card["其他解法"] == card["证据"] == ""
+    assert not set(IDEA_COLUMNS) & set(missing_required(headers, card_row(sample_card(), False)))
+    item = json.loads(stories_json([idea], False))[0]
+    assert item["_idea"]["direction"] == "座舱空间服务" and item["_idea"]["draft"]["when"] == "经常喊代驾的时候"
+    assert "_idea" not in json.loads(stories_json([sample_card()], False))[0]
+
+
+def test_pick_voices_main_first():
+    """座舱 idea 的典型原声：主线车主那条排第一，不管命中环节多少。"""
+    reviews = [
+        {"id": 1, "keys": {"exp", "moment", "cope"}, "date": None, "owner": "a", "vehicle": "x"},
+        {"id": 2, "keys": {"exp"}, "date": None, "owner": "b", "vehicle": "x"},
+    ]
+    assert [r["id"] for r in pick_voices(reviews, "support", 2)] == [1, 2]
+    assert [r["id"] for r in pick_voices(reviews, "support", 2, first=2)] == [2, 1]

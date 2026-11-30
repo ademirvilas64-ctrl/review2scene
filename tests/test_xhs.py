@@ -103,9 +103,11 @@ def test_search_words_and_names():
     assert default_search_name(None, "坦克300") == "坦克300"
     words = scene_words({"xhs_scene_words": '["家庭长途", " 工作 ", "工作", ""]'})
     assert words == ["家庭长途", "工作"]
-    assert len(scene_words({})) == 8 and len(scene_words({"xhs_scene_words": "坏了"})) == 8
-    queries = build_queries("蔚来ES8", ["家庭长途", "工作"])
-    assert queries == [(0, None, "蔚来ES8"), (1, "家庭长途", "蔚来ES8 家庭长途"), (2, "工作", "蔚来ES8 工作")]
+    assert len(scene_words({})) == 9 and len(scene_words({"xhs_scene_words": "坏了"})) == 9
+    assert "接客户" in scene_words({}) and "家庭长途" not in scene_words({})
+    # v4.15 起不再只搜车型名：每个词搜「车型名 + 词」
+    queries = build_queries("蔚来ES8", ["真实感受", "接客户"])
+    assert queries == [(1, "真实感受", "蔚来ES8 真实感受"), (2, "接客户", "蔚来ES8 接客户")]
 
 
 def test_allocate_round_robin_dedup_and_cap():

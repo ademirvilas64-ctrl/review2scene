@@ -40,8 +40,10 @@ TASK_LABELS = {
     "xhs_detail": "取小红书笔记详情",
     "xhs_screen": "小红书软广筛选",
     "theme_cell": "主题与用车场景",
+    "voices": "范围与分级",
     "points": "要点归并",
     "write_card": "写卡",
+    "write_idea": "写草稿和 idea",
     "relate": "与场景库比对",
 }
 
@@ -114,7 +116,7 @@ async def create_study(body: StudyIn) -> dict:
                         (study_id, sid, "fetch_list", json.dumps({"page": 1})),
                     )
                 if "xiaohongshu" in sources:
-                    # 每款车搜「车型名」和「车型名 + 每个场景词」（PLAN §5.2 v4.13）
+                    # 每款车搜「车型名 + 每个词」（PLAN §5.2 ⑥ v4.15）
                     for seq, word, query in build_queries(xhs_names[str(sid)], words):
                         cur = await conn.execute(
                             "INSERT INTO xhs_queries (study_id, series_id, seq, word, query) "
@@ -150,7 +152,7 @@ async def list_studies() -> list[dict]:
     async with await aconnect() as conn:
         cur = await conn.execute(
             "SELECT id, short_id, initiator, series_ids, sources, status, card_count, error_summary, "
-            "created_at, updated_at, review_years, review_since FROM studies ORDER BY created_at DESC LIMIT 200"
+            "created_at, updated_at, review_years, review_since, pipeline FROM studies ORDER BY created_at DESC LIMIT 200"
         )
         rows = await cur.fetchall()
         names = await _series_names(conn, sorted({s for r in rows for s in r[3]}))
@@ -159,7 +161,7 @@ async def list_studies() -> list[dict]:
             "id": r[0], "short_id": r[1], "initiator": r[2], "series_ids": r[3],
             "series": [names.get(s, str(s)) for s in r[3]], "sources": r[4], "status": r[5],
             "card_count": r[6], "error_summary": r[7], "created_at": r[8], "updated_at": r[9],
-            "review_range": range_label(r[10], r[11]),
+            "review_range": range_label(r[10], r[11]), "pipeline": r[12],
         }
         for r in rows
     ]
@@ -189,13 +191,14 @@ async def study_progress(study_id: int) -> dict:
     async with await aconnect() as conn:
         cur = await conn.execute(
             "SELECT id, short_id, status, series_ids, sources, created_at, initiator, card_count, "
-            "error_summary, stage_notes FROM studies WHERE id=%s",
+            "error_summary, stage_notes, pipeline FROM studies WHERE id=%s",
             (study_id,),
         )
         row = await cur.fetchone()
         if not row:
             raise HTTPException(404, "研究不存在")
-        s_id, short_id, status, series_ids, sources, created_at, initiator, card_count, error_summary, notes = row
+        (s_id, short_id, status, series_ids, sources, created_at, initiator, card_count, error_summary, notes,
+         pipeline) = row
 
         cur = await conn.execute(
             "SELECT task_type, status, count(*) FROM tasks WHERE study_id=%s GROUP BY task_type, status",
@@ -236,6 +239,8 @@ async def study_progress(study_id: int) -> dict:
         "review_range": range_label(scope.years, scope.since), "review_since": scope.since,
         "reviews_listed": listed_count, "reviews_fetched": review_count, "reviews_extracted": extracted_count,
         "card_count": card_count, "error_summary": error_summary, "notes": notes or {},
+        # 出什么（v4.15）：ideas 座舱 idea | cards 场景卡（v4.14 及以前发起的研究）
+        "pipeline": pipeline,
         "tasks": task_counts, "task_labels": TASK_LABELS, "failures": failures,
         "sources": sources, "xhs": xhs,
     }
@@ -269,6 +274,12 @@ async def study_experiences(
             raise HTTPException(404, "研究不存在")
         where, params = scope.sql()
         filters = [where, "e.result IS NOT NULL"]
+        # 出 idea 的研究（v4.15）：不属于座舱里的事的体验不列出来，研究进度页另有"已过滤"清单
+        filters.append(
+            "NOT EXISTS (SELECT 1 FROM experiences o WHERE o.study_id = %s AND o.extraction_id = e.id "
+            "AND o.exp_no = t.ord - 1 AND o.in_scope = false)"
+        )
+        params.append(study_id)
         if polarity:
             filters.append("exp->>'polarity' = %s")
             params.append(polarity)
@@ -332,8 +343,11 @@ async def load_card_list(conn, study_ids: list[int]) -> tuple[list[dict[str, Any
         SELECT c.id, c.card_no, c.short_no, c.polarity, c.direction, c.theme, c.point, c.title, c.card_type,
                c.product_subcategory, c.category, c.positioning, c.main_scene, c.sub_scene, c.stage, c.value_theme,
                c.user_value, c.story, c.insight, c.review_count, c.owner_count, c.counter_count, c.relation,
-               c.relation_refs, c.issues, c.point_owner_count, c.scene_note, c.study_id, st.short_id
+               c.relation_refs, c.issues, c.point_owner_count, c.scene_note, c.study_id, st.short_id,
+               c.kind, c.need, c.solutions, coalesce(d.direction, c.agent_direction), c.evidence_level,
+               c.also_scenes, c.eval_count, d.direction IS NOT NULL
         FROM cards c JOIN studies st ON st.id = c.study_id
+        LEFT JOIN idea_directions d ON d.study_id = c.study_id AND d.ident = c.ident
         WHERE c.study_id = ANY(%s) ORDER BY c.study_id, c.short_no
         """,
         (study_ids,),
@@ -400,8 +414,27 @@ async def load_card_list(conn, study_ids: list[int]) -> tuple[list[dict[str, Any
             # 来源构成（v4.13）：各平台的车主数
             "sources": platforms.get(r[0], []),
             "study_id": r[27], "study_short": r[28],
+            # 座舱 idea（v4.15）：用户需求 + 解法、3.0 方向（用户改过的优先）、证据（有故事 / 只有线索）
+            "kind": r[29], "need": r[30], "solutions": r[31] or [], "agent_direction": r[32],
+            "evidence_level": r[33], "also_scenes": r[34] or [], "eval_count": r[35], "direction_changed": r[36],
         })
     return items, themes, sections
+
+
+async def load_topics(conn, study_ids: list[int]) -> list[dict[str, Any]]:
+    """话题小结（v4.15）：评价级按主题汇总，Idea 页底部默认收起。"""
+    cur = await conn.execute(
+        "SELECT t.study_id, st.short_id, t.theme, t.category, t.summary, t.owners, t.positive, t.negative, t.quotes "
+        "FROM topic_summaries t JOIN studies st ON st.id = t.study_id "
+        "WHERE t.study_id = ANY(%s) ORDER BY t.study_id, t.sort_order",
+        (study_ids,),
+    )
+    return [
+        {"study_id": a, "study_short": b, "theme": c, "category": d, "summary": e, "owners": f, "positive": g,
+         "negative": h, "quotes": [{**q, "platform": PLATFORM_NAMES.get(q.get("platform"), q.get("platform"))}
+                                   for q in (i or [])]}
+        for a, b, c, d, e, f, g, h, i in await cur.fetchall()
+    ]
 
 
 async def card_list_payload(items: list[dict[str, Any]], themes: dict[str, Any], sections: Counter) -> dict[str, Any]:
@@ -433,12 +466,13 @@ async def study_cards(
 ) -> dict:
     async with await aconnect() as conn:
         cur = await conn.execute(
-            "SELECT id, short_id, status, stage_notes, series_ids FROM studies WHERE id=%s", (study_id,),
+            "SELECT id, short_id, status, stage_notes, series_ids, pipeline FROM studies WHERE id=%s", (study_id,),
         )
         study = await cur.fetchone()
         if not study:
             raise HTTPException(404, "研究不存在")
         all_items, themes, sections = await load_card_list(conn, [study_id])
+        topics = await load_topics(conn, [study_id]) if study[5] == "ideas" else []
 
     def keep(item: dict[str, Any]) -> bool:
         if polarity and item["polarity"] != polarity and item["direction"] != polarity:
@@ -455,7 +489,43 @@ async def study_cards(
 
     payload = await card_list_payload(all_items, themes, sections)
     payload["items"] = [i for i in all_items if keep(i)]
-    return {"study": {"id": study[0], "short_id": study[1], "status": study[2]}, **payload, "notes": study[3] or {}}
+    return {
+        "study": {"id": study[0], "short_id": study[1], "status": study[2], "pipeline": study[5]},
+        **payload, "notes": study[3] or {}, "pipeline": study[5], "topics": topics,
+    }
+
+
+@router.get("/{study_id}/filtered")
+async def study_filtered(study_id: int, per_reason: int = Query(30, ge=1, le=200)) -> dict:
+    """被挡在外面的原声（v4.15）：不属于座舱里的事的体验，按原因分组，用来抽查有没有误杀。"""
+    async with await aconnect() as conn:
+        cur = await conn.execute(
+            """
+            SELECT coalesce(e.out_reason, '其他'), e.id, e.review_id, e.theme, n.quote, s.name, r.spec_name, r.post_time,
+                   r.platform, r.show_id, r.xhs_token
+            FROM experiences e
+            JOIN reviews r ON r.id = e.review_id
+            JOIN series s ON s.id = e.series_id
+            JOIN LATERAL (SELECT quote FROM experience_nodes x WHERE x.experience_id = e.id AND x.role = '体验'
+                          ORDER BY x.section_seq, x.start_pos LIMIT 1) n ON true
+            WHERE e.study_id = %s AND e.in_scope = false
+            ORDER BY 1, r.post_time DESC NULLS LAST, e.id
+            """,
+            (study_id,),
+        )
+        rows = await cur.fetchall()
+    groups: dict[str, dict[str, Any]] = {}
+    for reason, exp_id, review_id, theme, quote, series, spec, posted, platform, show_id, token in rows:
+        g = groups.setdefault(reason, {"reason": reason, "count": 0, "items": []})
+        g["count"] += 1
+        if len(g["items"]) < per_reason:
+            g["items"].append({
+                "experience_id": exp_id, "review_id": review_id, "theme": theme, "quote": quote, "vehicle": series,
+                "spec": spec, "date": posted, "platform": PLATFORM_NAMES.get(platform, platform),
+                "url": review_url(platform, show_id, token),
+            })
+    ordered = sorted(groups.values(), key=lambda g: -g["count"])
+    return {"total": len(rows), "reasons": ordered}
 
 
 # ── 勾选导出（PLAN §7.7、§11） ────────────────────────────────────────────────

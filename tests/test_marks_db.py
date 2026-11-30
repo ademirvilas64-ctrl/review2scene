@@ -514,7 +514,9 @@ def test_merged_cards(pipeline):
         (study_id, "R2S-1"), (second, "R2S-6"), (third, "R2S-8")}
     # 排列用的东西和单个研究的列表是同一套
     single = client.get(f"/api/studies/{study_id}/cards").json()
-    assert set(single) - {"study"} <= set(data)
+    # 合并页没有整页的 pipeline（几个研究可能不一样），每个研究各自带（v4.15）
+    assert set(single) - {"study", "pipeline"} <= set(data)
+    assert {s["pipeline"] for s in data["studies"]} <= {"cards", "ideas"}
     one = next(c for c in data["items"] if c["title"] == "窄车位停好后，家人下车难")
     listed = next(c for c in single["items"] if c["title"] == one["title"])
     assert one == listed and (one["study_id"], one["study_short"]) == (study_id, "R2S-1")

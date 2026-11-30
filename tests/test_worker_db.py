@@ -126,9 +126,11 @@ def test_own_running_tasks_survive_clock_jump(db):
 
 
 def test_stages_advance_once_and_finish(db):
+    """出场景卡的研究（v4.14 及以前发起的）：theme_cell → points → write_card → relate。"""
     from app.worker import loop
 
     with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute("UPDATE studies SET pipeline='cards' WHERE id=%s", (db,))
         conn.execute("INSERT INTO tasks (study_id, task_type, status) VALUES (%s, 'extract', 'done')", (db,))
 
     async def advance_twice():
@@ -167,6 +169,54 @@ def test_stages_advance_once_and_finish(db):
         conn.execute("UPDATE studies SET status='running' WHERE id=%s", (db,))
         conn.execute("UPDATE tasks SET status='failed' WHERE study_id=%s AND task_type='relate'", (db,))
     run(advance_twice())
+    with psycopg.connect(TEST_URL) as conn:
+        status, summary = conn.execute("SELECT status, error_summary FROM studies WHERE id=%s", (db,)).fetchone()
+    assert status == "failed" and "多次失败" in summary
+
+
+def test_idea_stages_advance_in_order(db):
+    """出座舱 idea 的研究（v4.15 起新发起的）：theme_cell → voices → points → write_idea → relate；
+    前一个阶段失败了就停在那里，研究算出错。"""
+    from app.worker import loop
+
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        assert conn.execute("SELECT pipeline FROM studies WHERE id=%s", (db,)).fetchone()[0] == "ideas"
+        conn.execute("INSERT INTO tasks (study_id, task_type, status) VALUES (%s, 'extract', 'done')", (db,))
+
+    def advance():
+        async def go():
+            async with await _conn() as a, await _conn() as b:
+                await asyncio.gather(loop._advance(a, db), loop._advance(b, db))
+        run(go())
+
+    def stages():
+        with psycopg.connect(TEST_URL) as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT task_type FROM tasks WHERE study_id=%s AND task_type <> 'extract' ORDER BY id", (db,)).fetchall()]
+
+    def finish(stage, status="done"):
+        with psycopg.connect(TEST_URL, autocommit=True) as conn:
+            conn.execute("UPDATE tasks SET status=%s WHERE study_id=%s AND task_type=%s", (status, db, stage))
+
+    order = ["theme_cell", "voices", "points", "write_idea", "relate"]
+    for i, stage in enumerate(order):
+        advance()
+        assert stages() == order[: i + 1]
+        finish(stage)
+    advance()
+    with psycopg.connect(TEST_URL) as conn:
+        assert conn.execute("SELECT status FROM studies WHERE id=%s", (db,)).fetchone()[0] == "done"
+
+    # 分级失败了：不往下推进，研究算出错
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute("DELETE FROM tasks WHERE study_id=%s AND task_type <> 'extract'", (db,))
+        conn.execute("UPDATE studies SET status='running' WHERE id=%s", (db,))
+    advance()
+    finish("theme_cell")
+    advance()
+    finish("voices", "failed")
+    advance()
+    assert stages() == ["theme_cell", "voices"]
     with psycopg.connect(TEST_URL) as conn:
         status, summary = conn.execute("SELECT status, error_summary FROM studies WHERE id=%s", (db,)).fetchone()
     assert status == "failed" and "多次失败" in summary

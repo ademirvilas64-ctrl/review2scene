@@ -193,7 +193,7 @@ def pipeline(monkeypatch, make_client):
         conn.execute("UPDATE run_params SET value='1' WHERE key='card_min_owners'")
         conn.execute("INSERT INTO series (id, autohome_id, name, brand) VALUES (101, 101, '问界M9', '问界'), (102, 102, '蔚来ES8', '蔚来')")
         study_id = conn.execute(
-            "INSERT INTO studies (short_id, series_ids) VALUES ('R2S-1', '{101,102}') RETURNING id").fetchone()[0]
+            "INSERT INTO studies (short_id, series_ids, pipeline) VALUES ('R2S-1', '{101,102}', 'cards') RETURNING id").fetchone()[0]
         review_ids = []
         for i, (series_id, author, price, sections) in enumerate(REVIEWS):
             rid = conn.execute(

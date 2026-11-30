@@ -6,7 +6,7 @@
     "用真实模型跑：在 worker 容器里 python -m app.scene_eval。全部对上后把打印的提示词指纹写进 passed_prompt_sha；",
     "提示词改了而指纹没更新，tests/test_scene_rules.py 会报错。"
   ],
-  "passed_prompt_sha": "4e7ae0c52683e585",
+  "passed_prompt_sha": "8cd869c2980f174d",
   "cases": [
     {
       "no": 1,
@@ -186,7 +186,8 @@
       "expect": {
         "scene": "工作 - 正式商务接送",
         "basis": [
-          "接待客户"
+          "接待客户",
+          "客户坐二排"
         ]
       }
     },
@@ -900,6 +901,138 @@
         "scene": "通用 / 特殊场景"
       },
       "note": "这条体验自己说了两个场景，归通用"
+    },
+    {
+      "no": 40,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "二排座椅很舒服，偶尔捎带客户也够体面。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "座椅舒适性",
+        "polarity": "好评",
+        "touchpoint": "二排座椅",
+        "quote": "偶尔捎带客户也够体面"
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "捎带客户"
+        ]
+      }
+    },
+    {
+      "no": 41,
+      "sections": [
+        {
+          "name": "最满意",
+          "text": "客户坐了都夸我会享受，二排的按摩一开就不想下车。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "座椅按摩",
+        "polarity": "值得分享",
+        "touchpoint": "二排按摩",
+        "quote": "二排的按摩一开就不想下车"
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "客户坐了"
+        ]
+      }
+    },
+    {
+      "no": 42,
+      "sections": [
+        {
+          "name": "空间",
+          "text": "周末陪客户去打球，后备箱放两个球包有点挤。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "后备箱空间",
+        "polarity": "不满",
+        "touchpoint": "后备箱",
+        "quote": "后备箱放两个球包有点挤"
+      },
+      "expect": {
+        "scene": "工作 - 休闲商务社交",
+        "basis": [
+          "陪客户去打球"
+        ]
+      }
+    },
+    {
+      "no": 43,
+      "sections": [
+        {
+          "name": "最不满意",
+          "text": "晚上和客户吃完饭叫代驾，代驾说主驾座椅太低不好调。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "座椅调节",
+        "polarity": "不满",
+        "touchpoint": "主驾座椅调节",
+        "quote": "代驾说主驾座椅太低不好调"
+      },
+      "expect": {
+        "scene": "工作 - 休闲商务社交",
+        "basis": [
+          "和客户吃完饭"
+        ]
+      }
+    },
+    {
+      "no": 44,
+      "sections": [
+        {
+          "name": "智能化",
+          "text": "在车上跟员工开了一个小时语音会议，蓝牙收音很清楚。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "车载通话",
+        "polarity": "好评",
+        "touchpoint": "蓝牙通话",
+        "quote": "蓝牙收音很清楚"
+      },
+      "expect": {
+        "scene": "工作 - 工作代步",
+        "basis": [
+          "跟员工开了一个小时语音会议"
+        ]
+      }
+    },
+    {
+      "no": 45,
+      "sections": [
+        {
+          "name": "舒适性",
+          "text": "去机场接领导，领导一上车就说空调凉快。"
+        }
+      ],
+      "purposes": [],
+      "experience": {
+        "theme": "空调",
+        "polarity": "值得分享",
+        "touchpoint": "空调制冷",
+        "quote": "领导一上车就说空调凉快"
+      },
+      "expect": {
+        "scene": "工作 - 正式商务接送",
+        "basis": [
+          "去机场接领导"
+        ]
+      }
     }
   ]
 }

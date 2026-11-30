@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router";
 import { download, errorText } from "../../api/client";
 import { useMergedCards, useStudyMarks } from "../../api/queries";
 import CardBoard, { sourceLine } from "../../components/card/CardBoard";
+import IdeaBoard from "../../components/idea/IdeaBoard";
 import { useMarkActions } from "../../components/marks/MarkProvider";
 import { idList } from "../../lib/urlState";
 
@@ -11,6 +12,7 @@ import { idList } from "../../lib/urlState";
  * 多研究合并查看（PLAN §7.10 v4.12）：研究记录页勾了几个研究，它们的场景卡汇在一起看，
  * 排列、筛选、勾选导出、标记都和单个研究的场景卡页一样，每张卡多一行来源。
  * 勾了哪几个研究记在网址里（/cards?studies=4,6,8），可以直接发给同事。
+ * v4.15：出座舱 idea 的研究按 Idea 页的样子（10 个用车场景分组）排在上面，场景卡研究的卡排在下面，各按各的样子显示。
  */
 export default function MergedCardsPage() {
   const [sp] = useSearchParams();
@@ -20,6 +22,11 @@ export default function MergedCardsPage() {
   const actions = useMarkActions();
   const [selecting, setSelecting] = useState(false);
   const [busy, setBusy] = useState(false);
+  const ideaItems = useMemo(() => (data?.items ?? []).filter((c) => c.kind === "idea"), [data]);
+  const cardData = useMemo(
+    () => (data ? { ...data, items: data.items.filter((c) => c.kind !== "idea"), total: data.items.filter((c) => c.kind !== "idea").length } : null),
+    [data],
+  );
 
   async function save(cards: number[], nickname: boolean, format: "xlsx" | "csv" | "json", kind: "cards" | "append") {
     if (busy) return;
@@ -45,8 +52,8 @@ export default function MergedCardsPage() {
             <p className="merged-studies">
               <span>{data.studies.length} 个研究：</span>
               {data.studies.map((s) => (
-                <Link key={s.id} to={`/studies/${s.id}/cards`} title={sourceLine(s).title}>
-                  {sourceLine(s).text}（{s.cards} 张）
+                <Link key={s.id} to={`/studies/${s.id}/${s.pipeline === "ideas" ? "ideas" : "cards"}`} title={sourceLine(s).title}>
+                  {sourceLine(s).text}（{s.cards} {s.pipeline === "ideas" ? "条 idea" : "张"}）
                 </Link>
               ))}
             </p>
@@ -70,11 +77,31 @@ export default function MergedCardsPage() {
       {error && <div className="error-box">{errorText(error)}</div>}
       {data && data.total === 0 && <p className="hint">这几个研究都还没有场景卡。</p>}
 
-      {data && data.total > 0 && (
+      {data && (ideaItems.length > 0 || (data.topics?.length ?? 0) > 0) && (
+        <IdeaBoard
+          items={ideaItems}
+          sceneOrder={data.scene_order}
+          vehicles={data.vehicles}
+          topics={data.topics ?? []}
+          scope={`mi:${ids.join(",")}`}
+          merged={data.studies.filter((s) => s.pipeline === "ideas")}
+          selecting={selecting}
+          marks={marks}
+          renderExport={(cards, nickname) => (
+            <>
+              <button disabled={busy} onClick={() => void save(cards, nickname, "xlsx", "cards")}>导出 XLSX</button>
+              <button className="secondary" disabled={busy} onClick={() => void save(cards, nickname, "csv", "cards")}>CSV</button>
+              <button className="secondary" disabled={busy} onClick={() => void save(cards, nickname, "json", "cards")}>stories.json</button>
+            </>
+          )}
+        />
+      )}
+      {cardData && cardData.total > 0 && ideaItems.length > 0 && <h2 className="merged-cards-title">场景卡（v4.14 及以前的研究）</h2>}
+      {data && cardData && cardData.total > 0 && (
         <CardBoard
-          data={data}
+          data={cardData}
           scope={`m:${ids.join(",")}`}
-          merged={data.studies}
+          merged={data.studies.filter((s) => s.pipeline !== "ideas")}
           selecting={selecting}
           marks={marks}
           renderExport={(cards, nickname, evidence) => (

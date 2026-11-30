@@ -4,7 +4,8 @@
  */
 
 export type DetailTab = "card" | "evidence";
-export type EvidenceView = "support" | "counter";
+/** support 支持 | counter 反向声音（场景卡）| evaluation 也支持这一点的评价（座舱 idea，v4.15） */
+export type EvidenceView = "support" | "counter" | "evaluation";
 
 export interface DetailState {
   tab: DetailTab;
@@ -33,7 +34,7 @@ export function parseDetail(sp: URLSearchParams): DetailState {
   const node = sp.get("node");
   return {
     tab: sp.get("tab") === "evidence" ? "evidence" : "card",
-    view: sp.get("view") === "counter" ? "counter" : "support",
+    view: sp.get("view") === "counter" ? "counter" : sp.get("view") === "evaluation" ? "evaluation" : "support",
     node: node && /^[a-z]+\d*$/.test(node) ? node : null,
     veh: int(sp.get("veh")),
     review: int(sp.get("review")),
