@@ -9,7 +9,7 @@ import { useMarkActions } from "../../components/marks/MarkProvider";
 import { idList } from "../../lib/urlState";
 
 /**
- * 多研究合并查看（PLAN §7.10 v4.12）：研究记录页勾了几个研究，它们的场景卡汇在一起看，
+ * 多研究合并查看（PLAN §7.10 v4.12）：研究库里勾了几个研究（v4.16 前是研究记录页），它们的场景卡汇在一起看，
  * 排列、筛选、勾选导出、标记都和单个研究的场景卡页一样，每张卡多一行来源。
  * 勾了哪几个研究记在网址里（/cards?studies=4,6,8），可以直接发给同事。
  * v4.15：出座舱 idea 的研究按 Idea 页的样子（10 个用车场景分组）排在上面，场景卡研究的卡排在下面，各按各的样子显示。
@@ -45,7 +45,7 @@ export default function MergedCardsPage() {
       <div className="section-head">
         <div>
           <p className="meta">
-            <Link to="/studies">← 研究记录</Link>
+            <Link to="/">← 研究库</Link>
           </p>
           <h1>合并查看{data ? ` · ${data.total} 张` : ""}</h1>
           {data && (
@@ -68,9 +68,12 @@ export default function MergedCardsPage() {
         )}
       </div>
 
+      {(data?.deleted?.length ?? 0) > 0 && (
+        <p className="warn-line">其中 {data!.deleted!.join("、")} 已删除，这里只显示其余的研究。</p>
+      )}
       {ids.length === 0 && (
         <p className="hint">
-          还没选研究。回<Link to="/studies">研究记录</Link>页勾选两个以上的研究，再点底部的「合并查看」。
+          还没选研究。回首页的<Link to="/">研究库</Link>，点「多选合并查看」勾选两个以上的研究，再点底部的「合并查看」。
         </p>
       )}
       {isLoading && <p className="hint">加载中…</p>}

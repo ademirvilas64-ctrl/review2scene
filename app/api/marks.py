@@ -198,7 +198,7 @@ async def marks_summary() -> dict:
     async with await aconnect() as conn:
         cur = await conn.execute(
             f"SELECT count(*), count(*) FILTER (WHERE {_ATTENTION}) "
-            "FROM card_marks m JOIN studies st ON st.id = m.study_id WHERE m.removed_at IS NULL"
+            "FROM card_marks m JOIN studies st ON st.id = m.study_id WHERE m.removed_at IS NULL AND st.deleted_at IS NULL"
         )
         total, attention = await cur.fetchone()
     return {"total": total, "attention": attention}
@@ -269,7 +269,7 @@ async def _load_rows(conn) -> list[dict[str, Any]]:
                {BUSY_SQL}, c.card_no, c.main_scene, c.relation, c.review_count, c.owner_count, c.title, c.theme,
                c.polarity, c.direction, c.value_theme, c.point
         FROM card_marks m JOIN studies st ON st.id = m.study_id LEFT JOIN cards c ON c.id = m.card_id
-        WHERE m.removed_at IS NULL
+        WHERE m.removed_at IS NULL AND st.deleted_at IS NULL  -- 删掉的研究的标记不显示，恢复后一起回来（v4.18）
         """
     )
     rows = await cur.fetchall()

@@ -3,7 +3,7 @@
 所有引文位置在这里从 Python 字符下标换算成 UTF-16 下标再输出（PLAN §7.1）。
 
 v4.15：座舱 idea 和场景卡同表（kind = idea），详情另带用户需求、解法、草稿 7 栏、3.0 方向（用户改过的优先）、
-全部车主原声（主线车主在前）和也支持这一点的评价；草稿页可以改 3.0 方向（按 idea 身份记，重算后不丢）。
+口碑原文和也支持这一点的评价走证据列表（v4.17 抽屉一页铺开，主线车主在前、按贴题程度排）；可以改 3.0 方向（按 idea 身份记，重算后不丢）。
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ from pydantic import BaseModel, Field
 
 from app.api.common import PLATFORM_NAMES, mask_nickname, resolve_card, short_label
 from app.db import aconnect
-from app.export import load_platform_owners, load_voices, review_url, to_csv
+from app.export import load_platform_owners, load_voices, order_idea_reviews, review_url, to_csv
 from app.scenes import basis_label, group_scene, no_scene, scene_text
 from app.marks import card_kind
-from app.stages.quotes import ROLE_PRIORITY, snippet
+from app.stages.quotes import ROLE_PRIORITY, Utf16Index, snippet
 from app.taxonomy import AGENT_DIRECTIONS, FIELD_NAMES, UNDECIDED_DIRECTION, domain_of, scene_label
 
 router = APIRouter()
@@ -30,7 +30,6 @@ router = APIRouter()
 ROLES = ("情境", "触点", "体验", "原因", "影响", "对照", "应对")
 PAGE_SIZE = 50
 VOICES_SUPPORT, VOICES_COUNTER = 5, 3  # 用户原声：默认露出 2 + 1 条，「再看」再多 3 + 2 条
-IDEA_VOICES, IDEA_EVALS = 60, 20       # 座舱 idea 的草稿页：车主原声全列（主线车主在前），评价证据最多 20 条
 DRAFT_LABELS = {"who": "谁", "when": "什么时候", "stuck": "卡在哪", "cope": "怎么变通", "pain": "痛点",
                 "expect": "期望的结果", "after": "解决后的样子"}
 
@@ -102,10 +101,10 @@ async def card_detail(key: str) -> dict[str, Any]:
             for a, b, t, m, sub, st, n in await cur.fetchall()
         ]
         is_idea = r[41] == "idea"
-        # 用户原声（v4.14）：和导出的典型原声同一套挑法，多取几条给「再看」；座舱 idea 全列（主线车主在前）
-        voices = (await load_voices(
-            conn, [ref["id"]], support=IDEA_VOICES if is_idea else VOICES_SUPPORT,
-            counter=0 if is_idea else VOICES_COUNTER, evaluation=IDEA_EVALS if is_idea else 0,
+        # 用户原声（v4.14）：和导出的典型原声同一套挑法，多取几条给「再看」
+        # 座舱 idea（v4.17）：抽屉里的口碑原文、评价都走证据列表（/evidence），这里不再取
+        voices = {} if is_idea else (await load_voices(
+            conn, [ref["id"]], support=VOICES_SUPPORT, counter=VOICES_COUNTER,
         )).get(ref["id"], {})
 
     (card_no, short_no, study_id, study_short, theme, polarity, direction, aspect, market, positioning, main_scene,
@@ -243,11 +242,16 @@ async def card_evidence(
     async with await aconnect() as conn:
         ref = await resolve_card(conn, key)
         labels = await _node_labels(conn, ref["id"])
+        cur = await conn.execute("SELECT kind, main_review_id FROM cards WHERE id=%s", (ref["id"],))
+        card_kind_, main_review = await cur.fetchone()
+        is_idea = card_kind_ == "idea"
         cur = await conn.execute(
             """
-            SELECT ce.review_id, ce.node_key, en.role, en.section_seq, en.start_pos, en.end_pos, r.series_id, s.name
+            SELECT ce.review_id, ce.node_key, en.role, en.section_seq, en.start_pos, en.end_pos, r.series_id, s.name,
+                   e.polarity, e.level, coalesce(r.author_id, r.username, 'review:' || r.id)
             FROM card_evidence ce
             JOIN experience_nodes en ON en.id = ce.experience_node_id
+            JOIN experiences e ON e.id = en.experience_id
             JOIN reviews r ON r.id = ce.review_id
             JOIN series s ON s.id = r.series_id
             WHERE ce.card_id=%s AND ce.kind=%s
@@ -256,9 +260,16 @@ async def card_evidence(
         )
         hits: dict[int, list[dict[str, Any]]] = defaultdict(list)
         series_of: dict[int, tuple[int, str]] = {}
-        for review_id, node_key, role, seq, start, end, series_id, series_name in await cur.fetchall():
+        traits: dict[int, dict[str, Any]] = {}
+        for (review_id, node_key, role, seq, start, end, series_id, series_name, polarity, level,
+             owner) in await cur.fetchall():
             hits[review_id].append({"key": node_key, "role": role, "seq": seq, "start": start, "end": end})
             series_of[review_id] = (series_id, series_name)
+            t = traits.setdefault(review_id, {"pols": set(), "levels": set(), "owner": owner})
+            if polarity:
+                t["pols"].add(polarity)
+            if level:
+                t["levels"].add(level)
 
         # 筛选条上的计数：本页签全部口碑按节点、按车型
         node_facet: dict[str, set[int]] = defaultdict(set)
@@ -276,7 +287,16 @@ async def card_evidence(
             "SELECT id, post_time FROM reviews WHERE id = ANY(%s)", (selected,),
         )
         post_time = {rid: t for rid, t in await cur.fetchall()}
-        selected.sort(key=lambda rid: (-len({h["key"] for h in hits[rid]}), -(post_time.get(rid) or date.min).toordinal(), rid))
+        if is_idea:
+            # 座舱 idea（v4.17）：主线车主在前，其余按贴题程度排，和 Idea 长条上露的两条同一套规则
+            ordered = order_idea_reviews(
+                [{"id": rid, "keys": {h["key"] for h in hits[rid]}, "date": post_time.get(rid), **traits[rid]}
+                 for rid in selected],
+                main_review if view == "support" else None,
+            )
+            selected = [r["id"] for r in ordered]
+        else:
+            selected.sort(key=lambda rid: (-len({h["key"] for h in hits[rid]}), -(post_time.get(rid) or date.min).toordinal(), rid))
         page = selected[cursor: cursor + limit]
 
         cur = await conn.execute(
@@ -289,6 +309,19 @@ async def card_evidence(
             "SELECT review_id, seq, name, score, body FROM review_sections WHERE review_id = ANY(%s)", (page,),
         )
         sections = {(r[0], r[1]): {"name": r[2], "score": r[3], "body": r[4]} for r in await cur.fetchall()}
+        also: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if is_idea and page:
+            cur = await conn.execute(
+                """
+                SELECT DISTINCT ce.review_id, c.card_no, c.short_no, c.title FROM card_evidence ce
+                JOIN cards c ON c.id = ce.card_id
+                WHERE ce.review_id = ANY(%s) AND ce.kind = 'support' AND c.study_id = %s AND c.id <> %s
+                ORDER BY ce.review_id, c.short_no
+                """,
+                (page, ref["study_id"], ref["id"]),
+            )
+            for rid, no, sn, title in await cur.fetchall():
+                also[rid].append({"no": no, "short": short_label(sn), "title": title})
 
     items = []
     for rid in page:
@@ -312,6 +345,13 @@ async def card_evidence(
             "hits": [{"key": k, **labels.get(k, {"role": "", "label": k})} for k in keys],
             "snippet": {"section": sec["name"], "score": sec["score"], **snip},
         })
+        if is_idea:
+            # 抽屉里一条口碑一个横条（v4.17）：命中的分段整段给出，高亮位置按 UTF-16
+            items[-1].update({
+                "main": view == "support" and rid == main_review,
+                "sections": _hit_sections(hits[rid], sections, rid, labels),
+                "also": also.get(rid, []),
+            })
     return {
         "view": view,
         "total": len(selected),
@@ -328,6 +368,23 @@ async def card_evidence(
             ],
         },
     }
+
+
+def _hit_sections(review_hits: list[dict[str, Any]], sections: dict[tuple[int, int], dict[str, Any]], rid: int,
+                  labels: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+    out = []
+    for seq in sorted({h["seq"] for h in review_hits}):
+        sec = sections.get((rid, seq))
+        if not sec or not sec["body"]:
+            continue
+        to16 = Utf16Index(sec["body"])
+        marks = [
+            {"start": to16(h["start"]), "end": to16(h["end"]), "key": h["key"], "role": h["role"],
+             "label": labels.get(h["key"], {}).get("label", "")}
+            for h in sorted(review_hits, key=lambda h: (h["start"], -h["end"])) if h["seq"] == seq and h["end"] > h["start"]
+        ]
+        out.append({"seq": seq, "name": sec["name"], "score": sec["score"], "text": sec["body"], "marks": marks})
+    return out
 
 
 @router.get("/{key}/evidence.csv")

@@ -12,18 +12,19 @@ from app.api.marks import router as marks_router
 from app.api.merged import router as merged_router
 from app.api.reviews import router as reviews_router
 from app.api.settings import router as settings_router
+from app.api.status import router as status_router
 from app.api.studies import router as studies_router
 from app.api.themes import router as themes_router
 from app.api.vehicles import router as vehicles_router
 from app.api.xhs import router as xhs_router
 from app.config import get_settings
-from app.probe import router as probe_router
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="口碑场景工坊", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="场景找一找", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(health_router, prefix="/api")
 app.include_router(settings_router, prefix="/api/settings")
+app.include_router(status_router, prefix="/api/status")  # 运行状态（v4.16，原平台检测）
 app.include_router(vehicles_router, prefix="/api/vehicles")
 app.include_router(studies_router, prefix="/api/studies")
 app.include_router(themes_router, prefix="/api/studies")  # 主题总览
@@ -32,7 +33,6 @@ app.include_router(reviews_router, prefix="/api/reviews")
 app.include_router(marks_router, prefix="/api/marks")    # 卡片标记、入库候选
 app.include_router(merged_router, prefix="/api/merged")  # 多研究合并查看
 app.include_router(xhs_router, prefix="/api/xhs")        # 小红书账号与搜索设置
-app.include_router(probe_router, prefix="/api/probe")  # M0 平台验证用，M0 结束后删除
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",

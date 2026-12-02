@@ -4,7 +4,8 @@ import { Link, useParams, useSearchParams } from "react-router";
 import { useThemeDetail, useThemes } from "../../api/queries";
 import { useScrollMemory } from "../../lib/scrollMemory";
 import type { NeedRow, ThemePoint, ThemeRow } from "../../api/types";
-import StudyTabs from "../../components/StudyTabs";
+import ResearchProcess from "../../components/study/ResearchProcess";
+import StudyHeader from "../../components/study/StudyHeader";
 
 /**
  * 主题总览（PLAN §7.8）：车主最常聊什么、哪里骂得最多、哪些出了卡。
@@ -29,7 +30,7 @@ function Quote({ text, neg }: { text: string | null; neg?: boolean }) {
 }
 
 function PointRow({ studyId, theme, p, threshold }: { studyId: number; theme: string; p: ThemePoint; threshold: number }) {
-  const evidence = `/studies/${studyId}?${new URLSearchParams({ theme, point: p.point })}#experiences`;
+  const evidence = `/studies/${studyId}/experiences?${new URLSearchParams({ theme, point: p.point })}`;
   const count = (n: number, passing: boolean) =>
     n ? <span className={passing ? "passing" : "muted"} title={passing ? "达到出卡门槛" : `不到出卡门槛 ${threshold} 位`}>{n}</span> : <span className="muted">—</span>;
   return (
@@ -73,7 +74,7 @@ function ThemeDetailPanel({ studyId, theme }: { studyId: number; theme: string }
     <div className="theme-detail">
       <div className="row theme-detail-links">
         <Link to={`/studies/${studyId}/cards?${new URLSearchParams({ theme, group: "theme" })}`}>看这个主题的卡 →</Link>
-        <Link to={`/studies/${studyId}?${new URLSearchParams({ theme })}#experiences`}>看这个主题的全部体验原文 →</Link>
+        <Link to={`/studies/${studyId}/experiences?${new URLSearchParams({ theme })}`}>看这个主题的全部体验原文 →</Link>
         <span className="meta">
           车主数达到 {data.threshold} 位的要点出卡（数字加粗）；没达到的也列在这里
         </span>
@@ -208,24 +209,19 @@ export default function ThemesPage() {
 
   return (
     <main className="page wide">
-      <div className="section-head">
-        <div>
-          <p className="meta"><Link to="/studies">← 研究记录</Link></p>
-          <h1>主题总览</h1>
-          {data && (
-            <p className="lead">
-              {data.study.short_id} · {data.totals.reviews} 条口碑 · {data.totals.owners} 位车主 ·{" "}
-              {data.totals.experiences} 条体验 · {data.totals.themes} 个主题 · 出卡门槛 {data.totals.threshold} 位车主
-            </p>
-          )}
-          <StudyTabs studyId={studyId} cardCount={data?.study.card_count} />
-        </div>
-      </div>
+      <StudyHeader studyId={studyId} />
+      <ResearchProcess studyId={studyId} />
+      {data && (
+        <p className="meta themes-totals">
+          {data.totals.reviews} 条口碑 · {data.totals.owners} 位车主 · {data.totals.experiences} 条体验 ·{" "}
+          {data.totals.themes} 个主题 · 出卡门槛 {data.totals.threshold} 位车主
+        </p>
+      )}
 
       {isLoading && <p className="hint">加载中…</p>}
       {error && <div className="error-box">{(error as Error).message}</div>}
       {data && data.themes.length === 0 && (
-        <p className="hint">还没有主题。主题在抓取和抽取都结束后归并，可以回研究进度页看进展。</p>
+        <p className="hint">还没有主题。主题在抓取和抽取都结束后归并，进展见上面的研究过程。</p>
       )}
 
       {data && data.themes.length > 0 && (

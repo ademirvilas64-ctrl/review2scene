@@ -1,4 +1,4 @@
-# 口碑场景工坊：web+api 与 worker 共用这一个镜像，用环境变量 APP_ROLE=web|worker 区分。
+# 场景找一找（原口碑场景工坊）：web+api 与 worker 共用这一个镜像，用环境变量 APP_ROLE=web|worker 区分。
 # M豆 云端构建访问不了 Docker Hub / npmjs / PyPI 官方源，基础镜像和依赖都走国内镜像源。
 # 不加 "# syntax=" 指令：它会去 Docker Hub 拉构建前端镜像。
 

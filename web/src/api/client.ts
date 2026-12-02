@@ -22,7 +22,7 @@ export class ApiError extends Error {
   }
 }
 
-type ApiInit = Omit<RequestInit, "body"> & { body?: unknown; admin?: boolean; probeToken?: string };
+type ApiInit = Omit<RequestInit, "body"> & { body?: unknown; admin?: boolean };
 
 function describe(detail: unknown): string {
   if (typeof detail === "string") return detail;
@@ -30,12 +30,11 @@ function describe(detail: unknown): string {
 }
 
 export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
-  const { body, admin, probeToken, ...rest } = init;
+  const { body, admin, ...rest } = init;
   const headers = new Headers(rest.headers);
   if (body !== undefined) headers.set("Content-Type", "application/json");
   // 请求头只能放 ISO-8859-1 字符：口令先按 URI 编码（中文口令也能用），后端解码后再比对
   if (admin) headers.set("X-Admin-Token", encodeURIComponent(getAdminToken()));
-  if (probeToken) headers.set("X-Probe-Token", encodeURIComponent(probeToken));
 
   const resp = await fetch(path, {
     ...rest,

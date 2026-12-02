@@ -212,7 +212,29 @@ async def _try(client: httpx.AsyncClient, endpoint: str, key: str, payload: dict
 
 @router.post("/models/{mid}/test", dependencies=[AdminDep])
 async def test_model(mid: int) -> dict:
-    """用这个模型当前存的配置发两次最小请求：关思考 + JSON 模式一次、开思考一次。"""
+    """用这个模型当前存的配置发两次最小请求：关思考 + JSON 模式一次、开思考一次。结果记下来，运行状态里显示（v4.16）。"""
+    result = await run_model_test(mid)
+    await record_model_check(mid, result["checks"])
+    return result
+
+
+async def record_model_check(mid: int, checks: list[dict[str, Any]]) -> None:
+    """连通、JSON 输出都通过算正常；没通过的写进说明。开启思考只影响开了思考的角色，不算不正常，只写进说明。"""
+    failed = [c for c in checks if not c["pass"]]
+    ok = not any(c["name"] in ("连通", "JSON 输出") for c in failed)
+    if failed:
+        note = "；".join(f"{c['name']}：{c['note']}" for c in failed)
+    else:
+        note = next((c["note"] for c in checks if c["name"] == "连通"), "")
+    async with await aconnect() as conn:
+        await conn.execute(
+            "INSERT INTO model_checks (model_id, ok, note, checked_at) VALUES (%s, %s, %s, now()) "
+            "ON CONFLICT (model_id) DO UPDATE SET ok = EXCLUDED.ok, note = EXCLUDED.note, checked_at = now()",
+            (mid, ok, note[:300]),
+        )
+
+
+async def run_model_test(mid: int) -> dict:
     async with await aconnect() as conn:
         cur = await conn.execute(
             "SELECT m.model_name, m.thinking_on, m.thinking_off, m.json_mode, s.base_url, s.api_key_enc "

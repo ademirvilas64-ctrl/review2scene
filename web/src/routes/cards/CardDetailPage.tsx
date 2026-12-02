@@ -1,6 +1,6 @@
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { usePrefetchEvidence, useCard, useStudyMarks } from "../../api/queries";
 import type { CardDetail } from "../../api/types";
 import CardFields from "../../components/detail/CardFields";
@@ -16,7 +16,7 @@ import { isTyping } from "../../lib/keys";
 import { rememberLastCard } from "../../lib/scrollMemory";
 import { sourcesText } from "../../lib/platforms";
 import { DEFAULT_DETAIL, detailSearch, parseDetail, type DetailState } from "../../lib/urlState";
-import IdeaDetail from "./IdeaDetail";
+import { ideaLink } from "../../lib/drawer";
 
 /**
  * 场景依据 / 场景说明（PLAN §7.3 v4.10）：归到具体场景的卡列出依据（原文句子点一下跳到原文高亮处，或购车用途）；
@@ -70,6 +70,7 @@ function SceneBlock({ card, onPick }: { card: CardDetail; onPick: (review: numbe
  * 左栏拆招链、来源分布、反向声音、与场景库关系；右侧"场景卡 / 口碑原文"两个页签。
  * 卡片、页签、节点、车型、口碑都写进链接，可以直接发给同事。
  * v4.12：标题旁是标记为入库候选的书签；从入库候选页、合并查看页点进来的，「返回」回到那一页。
+ * v4.16：座舱 idea 的详情是 Idea 页的右侧抽屉，打开 idea 的旧链接都跳过去。
  */
 export default function CardDetailPage() {
   const params = useParams();
@@ -113,6 +114,7 @@ export default function CardDetailPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate, listUrl]);
 
+  if (isIdeaPath) return <Navigate to={ideaLink(studyId, cardNo, state)} replace />;
   if (isLoading) return <main className="page"><p className="hint">加载场景卡…</p></main>;
   if (error || !card) {
     return (
@@ -123,21 +125,8 @@ export default function CardDetailPage() {
     );
   }
 
-  if (card.kind === "idea" && card.idea) {
-    return (
-      <IdeaDetail
-        key={card.no}
-        card={card}
-        studyId={studyId}
-        state={state}
-        setState={setState}
-        mark={marks?.marks.find((m) => m.card_id === card.id)}
-        listUrl={listUrl}
-        backState={backState}
-        linkState={linkState}
-      />
-    );
-  }
+  // 座舱 idea（v4.16）：详情是 Idea 页的右侧抽屉，旧的草稿页链接跳过去，页签、口碑都带上
+  if (card.kind === "idea") return <Navigate to={ideaLink(card.study.id, card.no, state)} replace />;
 
   const openEvidence = (patch: Partial<DetailState> = {}) =>
     setState({ tab: "evidence", view: "support", node: null, veh: null, review: null, ...patch });

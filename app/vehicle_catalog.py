@@ -141,5 +141,8 @@ async def review_counts(conn, ids: list[int]) -> dict[int, tuple[int | None, boo
 
 
 async def studied_ids(conn) -> set[int]:
-    cur = await conn.execute("SELECT autohome_id FROM series")
+    """研究库里有研究的车型（删掉的研究不算，v4.18）。"""
+    cur = await conn.execute(
+        "SELECT DISTINCT s.autohome_id FROM series s JOIN studies st ON s.id = ANY(st.series_ids) WHERE st.deleted_at IS NULL"
+    )
     return {r[0] for r in await cur.fetchall()}

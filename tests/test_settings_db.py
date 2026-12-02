@@ -209,3 +209,39 @@ def test_xiaohongshu_account_words_and_new_study(client):
     with psycopg.connect(TEST_URL, autocommit=True) as conn:
         first = conn.execute("SELECT query FROM xhs_queries WHERE study_id=%s AND seq=1", (r.json()["id"],)).fetchone()
     assert first == ("ES8 新款 家庭长途",)
+
+
+def test_status_and_study_library(client, monkeypatch):
+    """运行状态（v4.16）：公开可读、不含 Key；测试连接的结果记下来。研究库：研究用途、走到哪一步、按用途搜。"""
+    mid = _setup_model(client)
+    assert client.put("/api/settings/roles/extract", headers=H, json={"primary_model": mid}).status_code == 200
+
+    status = client.get("/api/status").json()
+    assert status["db"] == "ok" and status["tasks"] == {"studies": 0, "running": 0, "queued": 0}
+    assert [m["name"] for m in status["models"]["items"]] == ["flash-mb"]
+    assert status["models"]["items"][0]["check"] is None and status["models"]["paused"] is False
+    assert status["xiaohongshu"]["state"] == "unbound" and KEY not in json.dumps(status, ensure_ascii=False)
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        msg = ({"content": '{"ok": true}'} if body["thinking"]["type"] == "disabled"
+               else {"content": "135", "reasoning_content": "想一想"})
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+    _gateway(monkeypatch, ok)
+    assert client.post(f"/api/settings/models/{mid}/test", headers=H).status_code == 200
+    check = client.get("/api/status").json()["models"]["items"][0]["check"]
+    assert check["ok"] is True and "耗时" in check["note"]
+
+    body = {"series_ids": [7], "autohome_ids": [7], "names": ["ES8"], "brands": ["蔚来"],
+            "purpose": "  比亚迪   商务场景输入 "}
+    study_id = client.post("/api/studies", json=body).json()["id"]
+    [row] = client.get("/api/studies").json()
+    assert row["id"] == study_id and row["purpose"] == "比亚迪 商务场景输入" and row["pipeline"] == "ideas"
+    assert row["stage"] == {"label": "抓取口碑", "done": 0, "total": 1}
+    assert row["reviews"] == {"autohome": 0, "xiaohongshu": 0} and row["top"] is None and row["marked"] == 0
+    assert [d["domain"] for d in row["domains"]] == ["工作", "家庭", "个人", "通用"]
+    assert client.get("/api/studies/search", params={"q": "商务场景"}).json()["ids"] == [study_id]
+    assert client.get(f"/api/studies/{study_id}/progress").json()["purpose"] == "比亚迪 商务场景输入"
+    assert client.get("/api/status").json()["tasks"] == {"studies": 1, "running": 0, "queued": 1}
+    assert client.post("/api/studies", json={**body, "purpose": "很" * 81}).status_code == 422

@@ -1,0 +1,581 @@
+/* 首页（PLAN §10.3 v4.16）：上面发起新研究（①②并排、③一句话），下面研究库卡片。沿用 §10.1：白底、细线、品牌蓝 */
+
+.home-head {
+  margin-bottom: 20px;
+}
+
+.home-head h1 {
+  margin-bottom: 4px;
+}
+
+/* ── 发起新研究 ── */
+.starter {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(340px, 1fr);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-image);
+}
+
+.starter-pick,
+.starter-confirm {
+  padding: 20px 24px;
+  min-width: 0;
+}
+
+.starter-confirm {
+  border-left: 1px solid var(--color-line);
+  background: #fbfbfd;
+  border-radius: 0 var(--radius-image) var(--radius-image) 0;
+}
+
+.step-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.step-no {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--color-brand);
+  color: #fff;
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.starter-search {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.starter-search input {
+  flex: 1;
+  font-size: var(--fs-body);
+  padding: 8px 12px;
+}
+
+.starter-search button {
+  padding: 6px 18px;
+}
+
+/* 车型结果：最多露 8 行，多了在框里滚动，不把研究库推到很下面 */
+.vehicle-results {
+  max-height: 340px;
+  overflow-y: auto;
+  margin-top: 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+}
+
+.vehicle-results.stale {
+  opacity: 0.6;
+}
+
+.vehicle-results .result-table {
+  margin-top: 0;
+}
+
+.vehicle-results thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fff;
+}
+
+.vehicle-results tbody tr {
+  cursor: pointer;
+}
+
+.vehicle-results tbody tr:hover td {
+  background: #fafbff;
+}
+
+.vehicle-results tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.vehicle-results td input[type="checkbox"] {
+  width: auto;
+}
+
+.tag.vehicle-studied {
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-meta);
+  padding: 1px 7px;
+  line-height: 1.5;
+}
+
+.tag.vehicle-studied:hover {
+  border-color: var(--color-brand);
+}
+
+.confirm-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+
+.confirm-row > div {
+  min-width: 0;
+}
+
+.confirm-label {
+  color: var(--color-label);
+  font-size: var(--fs-small);
+}
+
+.confirm-row select {
+  width: auto;
+}
+
+.confirm-row .meta,
+.confirm-row p {
+  margin: 4px 0 0;
+}
+
+.confirm-row .picked-row {
+  margin-top: 0;
+}
+
+.xhs-name {
+  margin-top: 8px;
+}
+
+.xhs-name input {
+  max-width: 220px;
+  display: block;
+  margin-top: 2px;
+}
+
+.studied-note {
+  margin: 0 0 6px;
+}
+
+.studied-note a {
+  margin-left: 4px;
+}
+
+.confirm-submit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.confirm-submit button {
+  padding: 8px 26px;
+  font-size: var(--fs-body);
+}
+
+.step-three {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 18px 0 0;
+  padding-top: 14px;
+  border-top: 1px dashed var(--color-line);
+  color: var(--color-text-secondary);
+  font-size: var(--fs-small);
+}
+
+.step-three .step-no {
+  background: #fff;
+  color: var(--color-brand);
+  border: 1px solid var(--color-brand);
+}
+
+/* ── 研究库 ── */
+.library {
+  margin-top: 40px;
+}
+
+.library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.library-head h2 {
+  margin: 0;
+}
+
+.library-head h2 .meta {
+  font-size: var(--fs-small);
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+.library-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.library-tools input {
+  width: 280px;
+}
+
+.library-tools button {
+  white-space: nowrap;
+}
+
+.library-filter {
+  margin-bottom: 12px;
+}
+
+.library-filter .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.study-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.study-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 18px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-image);
+  background: #fff;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.study-card:hover {
+  border-color: var(--tag-blue-border);
+  box-shadow: 0 2px 12px rgba(39, 60, 217, 0.07);
+}
+
+.study-card.active {
+  border-color: var(--tag-blue-border);
+}
+
+.study-card.picked {
+  border-color: var(--color-brand);
+  background: var(--tag-blue-bg);
+}
+
+.sc-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sc-head .tag {
+  flex: none;
+  margin-top: 2px;
+}
+
+.sc-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sc-link {
+  color: var(--color-text);
+}
+
+/* 整张卡片都能点：标题链接撑满卡片，卡片里另外能点的东西浮在它上面 */
+.sc-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-image);
+}
+
+.study-card:hover .sc-link {
+  color: var(--color-brand);
+}
+
+.sc-check,
+.sc-more,
+.sc-others a,
+.sc-others input {
+  position: relative;
+  z-index: 1;
+}
+
+.sc-check {
+  width: auto;
+  margin-top: 5px;
+}
+
+.sc-note {
+  margin: 0;
+  color: var(--color-label);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sc-result {
+  margin: 4px 0 2px;
+}
+
+.sc-count {
+  margin: 0;
+  color: var(--color-label);
+  font-size: var(--fs-small);
+}
+
+.sc-count b {
+  margin-right: 2px;
+  color: var(--color-text);
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.sc-domains {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 0;
+  color: var(--color-label);
+  font-size: var(--fs-tag);
+}
+
+.sc-domains .zero {
+  color: #b5b5bb;
+}
+
+.sc-top {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 6px 0 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.sc-progress {
+  height: 4px;
+  margin: 12px 0 6px;
+  border-radius: 2px;
+  background: var(--color-line);
+  overflow: hidden;
+}
+
+.sc-progress span {
+  display: block;
+  height: 100%;
+  background: var(--color-brand);
+  transition: width 0.4s;
+}
+
+.sc-stage {
+  margin: 0;
+  font-size: var(--fs-small);
+}
+
+.sc-error {
+  margin: 6px 0;
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+
+.tag.sc-fail {
+  color: var(--color-negative);
+  background: #fbf3f4;
+}
+
+.sc-source {
+  margin: auto 0 0;
+  padding-top: 4px;
+  color: var(--color-text-secondary);
+  font-size: var(--fs-tag);
+}
+
+.sc-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-line);
+  color: var(--color-text-secondary);
+  font-size: var(--fs-tag);
+}
+
+.sc-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-brand);
+  font-size: var(--fs-tag);
+}
+
+.sc-others {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 0 0;
+  list-style: none;
+  border-top: 1px dashed var(--color-line);
+  font-size: var(--fs-tag);
+}
+
+.sc-others input {
+  width: auto;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
+@media (max-width: 1080px) {
+  .study-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .starter {
+    grid-template-columns: 1fr;
+  }
+  .starter-confirm {
+    border-left: none;
+    border-top: 1px solid var(--color-line);
+    border-radius: 0 0 var(--radius-image) var(--radius-image);
+  }
+  .library-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .library-tools input {
+    width: auto;
+    flex: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .study-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sc-others .meta {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ── 删除研究（v4.18）：确认框、最近删除 ── */
+button.danger-solid {
+  background: var(--color-negative);
+  border-color: var(--color-negative);
+  color: #fff;
+}
+
+button.danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mark-dialog.delete-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.delete-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 260px;
+  overflow-y: auto;
+  border-top: 1px solid var(--color-line);
+}
+
+.delete-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-line);
+  font-size: var(--fs-small);
+}
+
+.mark-dialog p.delete-warn {
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: #fbf3f4;
+  color: var(--color-negative);
+}
+
+.trash {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-line);
+}
+
+.trash-toggle {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-label);
+  font-size: var(--fs-small);
+}
+
+.trash-toggle:hover {
+  color: var(--color-brand);
+}
+
+.trash > .meta {
+  margin: 6px 0;
+}
+
+.trash-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trash-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-line);
+  font-size: var(--fs-small);
+}
+
+.trash-title {
+  flex: 1;
+  min-width: 260px;
+  color: var(--color-label);
+}
+
+.trash-list button {
+  padding: 3px 12px;
+}

@@ -17,16 +17,18 @@ from app.api.common import PLATFORM_NAMES, short_label
 from app.api.xhs import study_xhs_progress
 from app.db import aconnect
 from app.export import (
-    append_headers, append_rows, card_row, load_cards, load_platform_owners, main_headers, review_url, split_cards,
-    stories_json, to_csv, to_xlsx,
+    append_headers, append_rows, card_row, load_cards, load_platform_owners, load_voices, main_headers, review_url,
+    split_cards, stories_json, to_csv, to_xlsx,
 )
 from app.llm.config import load as load_settings, param_int
+from app.marks import marker_label
 from app.scenes import basis_label, group_scene, no_scene
 from app.scope import DEFAULT_YEARS, YEAR_CHOICES, load_scope, range_label, since_for
 from app.sources.xiaohongshu import account_snapshot as xhs_account_snapshot
 from app.stages.coverage import coverage
 from app.stages.xhs_collect import build_queries, default_search_name, scene_words
 from app.taxonomy import domain_of, feishu_tags, scene_label, scene_order
+from app.trash import RESTORE_DAYS, RESTORE_WINDOW, delete_studies, restore_studies
 from app.vehicle_search import match_studies
 
 router = APIRouter()
@@ -45,6 +47,7 @@ TASK_LABELS = {
     "write_card": "写卡",
     "write_idea": "写草稿和 idea",
     "relate": "与场景库比对",
+    "overview": "写研究概述",
 }
 
 
@@ -60,6 +63,8 @@ class StudyIn(BaseModel):
     # 小红书搜索用的车型名（v4.13），和 series_ids 一一对应；不填或留空用「品牌 + 车系名」
     xhs_names: list[str] = Field(default_factory=list, max_length=20)
     initiator: str | None = Field(default=None, max_length=80)
+    # 研究用途（v4.16）：选填，研究库卡片上显示，例如「比亚迪 12 月商务场景输入」
+    purpose: str | None = Field(default=None, max_length=80)
     # 口碑时间范围（PLAN §5.1）：近 N 年，0 或不填表示全部
     review_years: int | None = Field(default=DEFAULT_YEARS, ge=0, le=max(YEAR_CHOICES))
 
@@ -97,10 +102,11 @@ async def create_study(body: StudyIn) -> dict:
                 )
             # 研究号用自增序号（PLAN §6.7）：先占一个临时短号，拿到 id 后改成 R2S-{id}
             cur = await conn.execute(
-                "INSERT INTO studies (short_id, initiator, series_ids, sources, model_snapshot, params_snapshot, "
-                "review_years, review_since, xhs_search_names) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "INSERT INTO studies (short_id, initiator, purpose, series_ids, sources, model_snapshot, params_snapshot, "
+                "review_years, review_since, xhs_search_names) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (
-                    "tmp-" + secrets.token_hex(6), (body.initiator or "").strip() or None, body.series_ids,
+                    "tmp-" + secrets.token_hex(6), (body.initiator or "").strip() or None,
+                    " ".join((body.purpose or "").split()) or None, body.series_ids,
                     sources, json.dumps(_role_snapshot(settings)), json.dumps(settings.params),
                     years, since, json.dumps(xhs_names, ensure_ascii=False) if xhs_names else None,
                 ),
@@ -147,32 +153,185 @@ async def _series_names(conn, ids: list[int]) -> dict[int, str]:
     return {r[0]: r[1] for r in await cur.fetchall()}
 
 
+#: 研究过程的各步（和前端研究过程页签一致）；only：只有出这种结果的研究才有这一步
+STAGES: list[tuple[str, tuple[str, ...], str | None]] = [
+    ("抓取口碑", ("fetch_list", "fetch_detail"), None),
+    ("小红书笔记", ("xhs_search", "xhs_detail", "xhs_screen"), None),
+    ("抽取体验", ("extract",), None),
+    ("主题与用车场景", ("theme_cell",), None),
+    ("范围与分级", ("voices",), "ideas"),
+    ("要点归并", ("points",), None),
+    ("写卡", ("write_card",), "cards"),
+    ("写草稿和 idea", ("write_idea",), "ideas"),
+    ("与场景库比对", ("relate",), None),
+    ("写研究概述", ("overview",), "ideas"),
+]
+
+
+def current_stage(tasks: dict[str, dict[str, int]], pipeline: str) -> dict[str, Any]:
+    """进行中的研究走到哪一步：有任务的最靠后的一步（抓取和抽取同时在跑时算抽取）。"""
+    last: dict[str, Any] = {"label": "排队中", "done": 0, "total": 0}
+    for label, types, only in STAGES:
+        if only and only != pipeline:
+            continue
+        total = sum(n for t in types for n in tasks.get(t, {}).values())
+        if total:
+            done = sum(tasks.get(t, {}).get(s, 0) for t in types for s in ("done", "failed"))
+            last = {"label": label, "done": done, "total": total}
+    return last
+
+
 @router.get("")
 async def list_studies() -> list[dict]:
+    """研究库（v4.16）：每项研究的车型、用途、来源篇数、结果条数和各定位的分布、车主说得最多的一条、
+    已标记数；进行中的研究另有走到哪一步。"""
     async with await aconnect() as conn:
         cur = await conn.execute(
             "SELECT id, short_id, initiator, series_ids, sources, status, card_count, error_summary, "
-            "created_at, updated_at, review_years, review_since, pipeline FROM studies ORDER BY created_at DESC LIMIT 200"
+            "created_at, updated_at, review_years, review_since, pipeline, purpose "
+            "FROM studies WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT 200"
         )
         rows = await cur.fetchall()
+        ids = [r[0] for r in rows]
         names = await _series_names(conn, sorted({s for r in rows for s in r[3]}))
+        # 来源篇数：口径同研究进度（汽车之家是时间范围内的口碑，小红书是筛选后保留的笔记）
+        cur = await conn.execute(
+            """
+            SELECT s.id,
+                   CASE WHEN 'autohome' = ANY(s.sources) THEN (
+                     SELECT count(*) FROM reviews r WHERE r.series_id = ANY(s.series_ids) AND r.platform = 'autohome'
+                       AND (s.review_since IS NULL OR r.post_time >= s.review_since)) ELSE 0 END,
+                   (SELECT count(*) FROM xhs_study_notes n WHERE n.study_id = s.id AND n.status = 'kept')
+            FROM studies s WHERE s.id = ANY(%s)
+            """,
+            (ids,),
+        )
+        counts = {sid: (ah, xhs) for sid, ah, xhs in await cur.fetchall()}
+        cur = await conn.execute(
+            "SELECT study_id, main_scene, count(*) FROM cards WHERE study_id = ANY(%s) GROUP BY 1, 2", (ids,),
+        )
+        domains: dict[int, Counter] = {}
+        for sid, scene, n in await cur.fetchall():
+            domains.setdefault(sid, Counter())[domain_of(group_scene(scene))] += n
+        cur = await conn.execute(
+            """
+            SELECT DISTINCT ON (study_id) study_id, title, owner_count FROM cards
+            WHERE study_id = ANY(%s) AND kind = 'idea'
+            ORDER BY study_id, (evidence_level = 'story') DESC, owner_count DESC, short_no
+            """,
+            (ids,),
+        )
+        top = {sid: {"title": title, "owners": owners} for sid, title, owners in await cur.fetchall()}
+        cur = await conn.execute(
+            "SELECT study_id, count(*) FROM card_marks WHERE study_id = ANY(%s) AND removed_at IS NULL GROUP BY 1",
+            (ids,),
+        )
+        marks = dict(await cur.fetchall())
+        active = [r[0] for r in rows if r[5] in ("pending", "running")]
+        cur = await conn.execute(
+            "SELECT study_id, task_type, status, count(*) FROM tasks WHERE study_id = ANY(%s) GROUP BY 1, 2, 3",
+            (active,),
+        )
+        tasks: dict[int, dict[str, dict[str, int]]] = {}
+        for sid, tt, ts, n in await cur.fetchall():
+            tasks.setdefault(sid, {}).setdefault(tt, {})[ts] = n
+    order = ["工作", "家庭", "个人", "通用"]
     return [
         {
-            "id": r[0], "short_id": r[1], "initiator": r[2], "series_ids": r[3],
+            "id": r[0], "short_id": r[1], "initiator": r[2], "purpose": r[13], "series_ids": r[3],
             "series": [names.get(s, str(s)) for s in r[3]], "sources": r[4], "status": r[5],
             "card_count": r[6], "error_summary": r[7], "created_at": r[8], "updated_at": r[9],
-            "review_range": range_label(r[10], r[11]), "pipeline": r[12],
+            "review_range": range_label(r[10], r[11]), "review_years": r[10], "pipeline": r[12],
+            "reviews": {"autohome": counts.get(r[0], (0, 0))[0], "xiaohongshu": counts.get(r[0], (0, 0))[1]},
+            "domains": [{"domain": d, "count": domains.get(r[0], Counter())[d]} for d in order],
+            "top": top.get(r[0]),
+            "marked": marks.get(r[0], 0),
+            "stage": current_stage(tasks.get(r[0], {}), r[12]) if r[0] in active else None,
         }
         for r in rows
     ]
 
 
-@router.get("/search")
-async def search_studies(q: str = Query(..., max_length=60)) -> dict:
-    """研究记录搜索（v4.14）：返回对上的研究 id。车型按车型搜索的规则（品牌、片段、拼音、别名），另按编号、发起人。"""
+class StudyIdsIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+class DeleteIn(StudyIdsIn):
+    # 谁删的：这台浏览器的称呼和随机代号（同标记人，PLAN §7.9）
+    name: str = Field(default="", max_length=20)
+    code: str = Field(default="", max_length=32)
+
+
+async def _brief(conn, ids: list[int]) -> list[dict[str, Any]]:
+    """研究的一行简介（确认框、最近删除用）：车型、范围、时间、结果条数。"""
+    cur = await conn.execute(
+        "SELECT id, short_id, series_ids, status, card_count, pipeline, created_at, review_years, review_since, "
+        "deleted_at, deleted_by FROM studies WHERE id = ANY(%s) ORDER BY created_at DESC",
+        (ids,),
+    )
+    rows = await cur.fetchall()
+    names = await _series_names(conn, sorted({s for r in rows for s in r[2]}))
+    return [
+        {"id": r[0], "short_id": r[1], "series": [names.get(x, str(x)) for x in r[2]], "status": r[3],
+         "card_count": r[4], "pipeline": r[5], "created_at": r[6], "review_range": range_label(r[7], r[8]),
+         "review_years": r[7], "deleted_at": r[9], "deleted_by": r[10],
+         "purge_at": r[9] + RESTORE_WINDOW if r[9] else None}
+        for r in rows
+    ]
+
+
+@router.post("/delete-preview")
+async def delete_preview(body: StudyIdsIn) -> dict:
+    """删除确认框（v4.18）：每项研究的简介、入库候选标记几条（其中几条没导出过）、是不是还在研究。"""
+    async with await aconnect() as conn:
+        items = await _brief(conn, body.ids)
+        cur = await conn.execute(
+            "SELECT study_id, count(*), count(*) FILTER (WHERE exported_at IS NULL) FROM card_marks "
+            "WHERE study_id = ANY(%s) AND removed_at IS NULL GROUP BY 1",
+            (body.ids,),
+        )
+        marks = {sid: (n, fresh) for sid, n, fresh in await cur.fetchall()}
+    for it in items:
+        n, fresh = marks.get(it["id"], (0, 0))
+        it.update({"marks": n, "unexported": fresh, "active": it["status"] in ("pending", "running")})
+    return {"items": [it for it in items if it["deleted_at"] is None], "restore_days": RESTORE_DAYS}
+
+
+@router.post("/delete")
+async def delete_studies_api(body: DeleteIn) -> dict:
+    """删除研究（v4.18）：谁都能删，放进最近删除，3 天内谁都能恢复；还在研究的停下。"""
+    async with await aconnect() as conn:
+        deleted = await delete_studies(conn, body.ids, marker_label(body.name.strip(), body.code.strip()))
+    return {"deleted": deleted, "restore_days": RESTORE_DAYS}
+
+
+@router.post("/restore")
+async def restore_studies_api(body: StudyIdsIn) -> dict:
+    async with await aconnect() as conn:
+        restored = await restore_studies(conn, body.ids)
+    return {"restored": restored}
+
+
+@router.get("/deleted")
+async def deleted_studies() -> dict:
+    """最近删除（v4.18）：3 天以内删掉的，新删的在前。"""
     async with await aconnect() as conn:
         cur = await conn.execute(
-            "SELECT id, short_id, initiator, series_ids FROM studies ORDER BY created_at DESC LIMIT 200"
+            "SELECT id FROM studies WHERE deleted_at IS NOT NULL AND deleted_at > now() - %s", (RESTORE_WINDOW,),
+        )
+        items = await _brief(conn, [r[0] for r in await cur.fetchall()])
+    items.sort(key=lambda it: it["deleted_at"], reverse=True)
+    return {"items": items, "restore_days": RESTORE_DAYS}
+
+
+@router.get("/search")
+async def search_studies(q: str = Query(..., max_length=60)) -> dict:
+    """研究库搜索（v4.14）：返回对上的研究 id。车型按车型搜索的规则（品牌、片段、拼音、别名），另按编号、发起人、
+    研究用途（v4.16）。"""
+    async with await aconnect() as conn:
+        cur = await conn.execute(
+            "SELECT id, short_id, initiator, series_ids, purpose FROM studies WHERE deleted_at IS NULL "
+            "ORDER BY created_at DESC LIMIT 200"
         )
         rows = await cur.fetchall()
         cur = await conn.execute(
@@ -180,7 +339,8 @@ async def search_studies(q: str = Query(..., max_length=60)) -> dict:
         )
         series = {sid: (sid, name, brand) for sid, name, brand in await cur.fetchall()}
     studies = [
-        {"id": r[0], "short_id": r[1], "initiator": r[2], "series": [series[s] for s in r[3] if s in series]}
+        {"id": r[0], "short_id": r[1], "initiator": r[2], "purpose": r[4],
+         "series": [series[s] for s in r[3] if s in series]}
         for r in rows
     ]
     return {"query": q.strip(), "ids": match_studies(q, studies), "total": len(studies)}
@@ -191,14 +351,14 @@ async def study_progress(study_id: int) -> dict:
     async with await aconnect() as conn:
         cur = await conn.execute(
             "SELECT id, short_id, status, series_ids, sources, created_at, initiator, card_count, "
-            "error_summary, stage_notes, pipeline FROM studies WHERE id=%s",
+            "error_summary, stage_notes, pipeline, purpose, deleted_at, deleted_by FROM studies WHERE id=%s",
             (study_id,),
         )
         row = await cur.fetchone()
         if not row:
             raise HTTPException(404, "研究不存在")
         (s_id, short_id, status, series_ids, sources, created_at, initiator, card_count, error_summary, notes,
-         pipeline) = row
+         pipeline, purpose, deleted_at, deleted_by) = row
 
         cur = await conn.execute(
             "SELECT task_type, status, count(*) FROM tasks WHERE study_id=%s GROUP BY task_type, status",
@@ -235,6 +395,10 @@ async def study_progress(study_id: int) -> dict:
 
     return {
         "id": s_id, "short_id": short_id, "status": status, "created_at": created_at, "initiator": initiator,
+        "purpose": purpose,
+        # 删除（v4.18）：放在最近删除里的研究照样能打开，页面上写谁删的、还能不能恢复
+        "deleted": {"at": deleted_at, "by": deleted_by, "restorable": deleted_at + RESTORE_WINDOW > datetime.now(timezone.utc)}
+        if deleted_at else None,
         "series": [names.get(s, str(s)) for s in series_ids],
         "review_range": range_label(scope.years, scope.since), "review_since": scope.since,
         "reviews_listed": listed_count, "reviews_fetched": review_count, "reviews_extracted": extracted_count,
@@ -418,6 +582,16 @@ async def load_card_list(conn, study_ids: list[int]) -> tuple[list[dict[str, Any
             "kind": r[29], "need": r[30], "solutions": r[31] or [], "agent_direction": r[32],
             "evidence_level": r[33], "also_scenes": r[34] or [], "eval_count": r[35], "direction_changed": r[36],
         })
+    # 座舱 idea 的长条右栏（v4.17）：最多 2 条车主原声，只铺高亮部分
+    idea_ids = [i["id"] for i in items if i["kind"] == "idea"]
+    previews = await load_voices(conn, idea_ids, support=2, counter=0) if idea_ids else {}
+    for item in items:
+        if item["kind"] == "idea":
+            item["voice_preview"] = [
+                {"pieces": v["pieces"], "vehicle": v["vehicle"], "platform": PLATFORM_NAMES.get(v["platform"], v["platform"]),
+                 "title": v["title"] or None}
+                for v in previews.get(item["id"], {}).get("support", []) if v["pieces"]
+            ]
     return items, themes, sections
 
 

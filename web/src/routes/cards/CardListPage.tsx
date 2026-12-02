@@ -4,11 +4,11 @@ import { Link, useParams } from "react-router";
 import { exportUrl, useStudyCards, useStudyMarks } from "../../api/queries";
 import CardBoard from "../../components/card/CardBoard";
 import IdeaBoard from "../../components/idea/IdeaBoard";
-import StudyTabs from "../../components/StudyTabs";
+import StudyHeader from "../../components/study/StudyHeader";
 
 /**
  * 场景卡列表（PLAN §7.3）；v4.15 起出座舱 idea 的研究是 Idea 页（§7.11）：10 个用车场景分组、展开收起，
- * 每条 idea 一个两栏长条（用户需求 | 解决方案），点进是草稿页。两种研究共用这一页的头部、标记、勾选导出。
+ * 每条 idea 一个两栏长条（用户需求 | 解决方案），点开是右侧抽屉（v4.16）。两种研究共用这一页的页头、标记、勾选导出。
  */
 export default function CardListPage() {
   const studyId = Number(useParams().id);
@@ -21,17 +21,10 @@ export default function CardListPage() {
 
   return (
     <main className="page wide">
-      <div className="section-head">
-        <div>
-          <p className="meta">
-            <Link to={`/studies/${studyId}`}>← 研究进度</Link>
-          </p>
-          <h1>{ideas ? "Idea" : "场景卡"}{data ? ` · ${data.total} ${unit}` : ""}</h1>
-          {data && <p className="lead">研究 {data.study.short_id}</p>}
-          <StudyTabs studyId={studyId} cardCount={data?.total} ideas={ideas} />
-        </div>
-        {data && data.total > 0 && (
-          <div className="head-actions">
+      <StudyHeader
+        studyId={studyId}
+        actions={data && data.total > 0 && (
+          <>
             {marks && stats && (
               <span className="mark-count" title={`每个研究最多标 ${marks.limit} ${unit}入库候选`}>
                 已标记 <b>{stats.count}</b> / {marks.limit}
@@ -40,9 +33,9 @@ export default function CardListPage() {
             <button className={selecting ? "" : "secondary"} onClick={() => setSelecting(!selecting)}>
               <Download size={14} aria-hidden="true" /> {selecting ? "完成勾选" : "勾选导出"}
             </button>
-          </div>
+          </>
         )}
-      </div>
+      />
 
       {isLoading && <p className="hint">加载中…</p>}
       {error && <div className="error-box">{(error as Error).message}</div>}
@@ -55,9 +48,16 @@ export default function CardListPage() {
       {data && data.total === 0 && !(ideas && data.topics?.length) && (
         <p className="hint">
           {ideas
-            ? "这个研究还没有 idea。写 idea 在抓取和抽取都结束后进行，可以回研究进度页看进展。"
-            : "这个研究还没有场景卡。写卡在抓取和抽取都结束后进行，可以回研究进度页看进展。"}
+            ? "这个研究还没有 idea。写 idea 在抓取和抽取都结束后进行，进展见「主题总览」最上面的研究过程。"
+            : "这个研究还没有场景卡。写卡在抓取和抽取都结束后进行，进展见「主题总览」最上面的研究过程。"}
         </p>
+      )}
+
+      {ideas && data?.notes.overview?.text && (
+        <section className="study-overview" aria-label="研究概述">
+          <span className="study-overview-label">研究概述<span className="meta">AI 根据这项研究的 idea 写</span></span>
+          <p>{data.notes.overview.text}</p>
+        </section>
       )}
 
       {data && ideas && (data.total > 0 || (data.topics?.length ?? 0) > 0) && (

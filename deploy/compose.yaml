@@ -37,7 +37,6 @@ services:
       <<: *app-env
       APP_ROLE: web
       ADMIN_TOKEN: ${ADMIN_TOKEN:?在 .env 中设置 ADMIN_TOKEN}
-      PROBE_TOKEN: ${PROBE_TOKEN:?在 .env 中设置 PROBE_TOKEN}
       XHS_MCP_URL: ${XHS_MCP_URL:-http://xhs:18060}
       XHS_MCP_TOKEN: ${XHS_MCP_TOKEN:-}
     ports:

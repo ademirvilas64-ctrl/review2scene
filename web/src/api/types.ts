@@ -84,6 +84,8 @@ export interface CardFace {
   also_scenes?: { scene: string; owners: number }[];
   /** 也支持这一点的评价条数 */
   eval_count?: number;
+  /** Idea 长条右栏的车主原声（v4.17）：最多 2 条，pieces 是高亮部分的逐字片段，按原文顺序 */
+  voice_preview?: { pieces: string[]; vehicle: string; platform: string; title: string | null }[];
 }
 
 /** 话题小结（v4.15）：评价级按主题汇总，Idea 页底部默认收起 */
@@ -136,6 +138,8 @@ export interface StageNotes {
     candidates?: number; target?: number; shortfall?: string | null;
   };
   relate?: { counts: Record<string, number>; library: { source: string | null; count: number }; warning?: string };
+  /** v4.17：研究概述（一段话）；没写成时 text 为空、failed 写原因 */
+  overview?: { text: string | null; failed: string | null; version: string; written_at?: string };
   /** v4.15：范围与分级 */
   voices?: {
     experiences: number; story: number; clue: number; eval: number; out: number;
@@ -331,6 +335,10 @@ export interface EvidenceItem {
   hit_count: number;
   hits: { key: string; role: string; label: string }[];
   snippet: { section: string; score: number | null; text: string; lead: boolean; tail: boolean; marks: Mark[] };
+  /** 座舱 idea（v4.17）：是不是主线车主那条；命中的分段整段（marks 是 UTF-16 位置）；这条口碑还支撑的其他 idea */
+  main?: boolean;
+  sections?: { seq: number; name: string; score: number | null; text: string; marks: Mark[] }[];
+  also?: NeighborCard[];
 }
 
 export interface EvidencePage {
@@ -497,7 +505,7 @@ export interface MergedStudy {
 }
 
 /** 多研究合并查看（PLAN §7.10 v4.12）：形状同 CardList，study 换成 studies。 */
-export type MergedCardList = Omit<CardList, "study"> & { studies: MergedStudy[] };
+export type MergedCardList = Omit<CardList, "study"> & { studies: MergedStudy[]; /** 链接里已删除的研究编号（v4.18） */ deleted?: string[] };
 
 export interface Facet {
   value: string | number;
@@ -510,6 +518,8 @@ export type MarkState = "ok" | "changed" | "gone" | "pending";
 export interface CandidateItem {
   /** 标记 id（不是卡片 id） */
   id: number;
+  /** idea 座舱 idea（v4.15）| card 场景卡；点开 idea 是抽屉（v4.16） */
+  kind?: "card" | "idea";
   card_id: number | null;
   no: string;
   study: { id: number; short_id: string };
@@ -607,4 +617,105 @@ export interface VehicleSearch {
   suggestions: VehicleHit[];
   source: "catalog" | "autohome";
   catalog_size: number;
+}
+
+/** 研究库的一项研究（PLAN §10.3 v4.16，GET /api/studies）。 */
+export interface StudySummary {
+  id: number;
+  short_id: string;
+  initiator: string | null;
+  /** 研究用途（v4.16，选填） */
+  purpose: string | null;
+  series_ids: number[];
+  series: string[];
+  sources: string[];
+  status: "pending" | "running" | "done" | "failed" | string;
+  card_count: number;
+  error_summary: string | null;
+  created_at: string;
+  updated_at: string;
+  review_range: string;
+  review_years: number | null;
+  pipeline: "cards" | "ideas";
+  /** 来源篇数：汽车之家是时间范围内的口碑，小红书是筛选后保留的笔记 */
+  reviews: { autohome: number; xiaohongshu: number };
+  /** 工作、家庭、个人、通用各有几条 idea（几张卡） */
+  domains: { domain: string; count: number }[];
+  /** 车主说得最多的一条 idea（有故事的优先） */
+  top: { title: string; owners: number } | null;
+  marked: number;
+  /** 进行中的研究走到哪一步 */
+  stage: { label: string; done: number; total: number } | null;
+}
+
+/** 一项研究的进度和各步统计（GET /api/studies/:id/progress）。 */
+export interface StudyProgress {
+  id: number;
+  short_id: string;
+  status: string;
+  /** 删除（v4.18）：放在最近删除里的研究照样能打开；restorable 是还在 3 天以内 */
+  deleted: { at: string; by: string | null; restorable: boolean } | null;
+  created_at: string;
+  initiator: string | null;
+  purpose: string | null;
+  series: string[];
+  review_range: string;
+  review_since: string | null;
+  reviews_listed: number;
+  reviews_fetched: number;
+  reviews_extracted: number;
+  card_count: number;
+  error_summary: string | null;
+  notes: StageNotes;
+  tasks: Record<string, Record<string, number>>;
+  failures: { task: string; error: string }[];
+  sources: string[];
+  xhs: { kept: number; [key: string]: unknown } | null;
+  /** 出什么（v4.15）：ideas 座舱 idea | cards 场景卡 */
+  pipeline?: "cards" | "ideas";
+}
+
+/** 运行状态（PLAN §8.1 v4.16，GET /api/status）：所有人可看，不含 Key。 */
+export interface PlatformStatus {
+  db: "ok" | "error";
+  server: { version: string; uptime_s: number; cpu_limit: number | null; memory_limit_mib: number | null;
+    memory_current_mib: number | null };
+  models?: {
+    items: { id: number; name: string; service: string; check: { ok: boolean; note: string; at: string } | null;
+      last_success: string | null }[];
+    /** 模型网关连续出错，正在暂停 */
+    paused: boolean;
+  };
+  autohome?: { last_fetch: string | null; failed_today: number; last_error: string | null };
+  xiaohongshu?: XhsAccount;
+  tasks?: { studies: number; running: number; queued: number };
+}
+
+/** 重新检测的结果：多一项汽车之家访问结果。 */
+export interface StatusCheck extends PlatformStatus {
+  autohome_check?: { ok: boolean | null; note: string };
+}
+
+/** 删除确认框、最近删除里的一项研究（v4.18） */
+export interface StudyBrief {
+  id: number;
+  short_id: string;
+  series: string[];
+  status: string;
+  card_count: number;
+  pipeline: "cards" | "ideas";
+  created_at: string;
+  review_range: string;
+  review_years: number | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  /** 什么时候彻底删除 */
+  purge_at: string | null;
+}
+
+export interface DeletePreviewItem extends StudyBrief {
+  /** 入库候选标记几条、其中几条没导出过；是不是还在研究 */
+  marks: number;
+  unexported: number;
+  active: boolean;
 }

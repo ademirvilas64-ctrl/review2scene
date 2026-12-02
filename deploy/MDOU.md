@@ -17,7 +17,7 @@ uv run python deploy/mdou2.py deploy
 - 装了发布工具 appctl 并已登录。登录 7 天过期，过期后在终端运行 `appctl auth login`，浏览器里点确认。
 - 装了 mdou2 部署技能（脚本借用它的 `upload.sh` 上传）。
 - 本机有 `.env.mdou2`（git 忽略，仅本人可读），里面是生产环境的 5 个密钥：
-  `ADMIN_TOKEN`（设置页管理员口令）、`PROBE_TOKEN`（平台检测页令牌）、`MODEL_SECRET_KEY`（加密模型 Key 的主密钥）、`POSTGRES_PASSWORD`、
+  `ADMIN_TOKEN`（设置页管理员口令；v4.16 起平台检测并入设置，不再要 `PROBE_TOKEN`）、`MODEL_SECRET_KEY`（加密模型 Key 的主密钥）、`POSTGRES_PASSWORD`、
   `XHS_MCP_TOKEN`（web、worker 访问小红书组件的令牌）。
   和本机开发用的 `.env` 是两套。`MODEL_SECRET_KEY` 生成后不要换：换了就解不开设置页里已存的 Key，要重新填。
 

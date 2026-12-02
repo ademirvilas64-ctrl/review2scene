@@ -22,7 +22,6 @@ class Settings:
     app_role: str
     port: int
     database_url: str | None
-    probe_token: str | None
     admin_token: str | None
     web_dist: Path
     xhs_mcp_url: str | None
@@ -35,7 +34,6 @@ def get_settings() -> Settings:
         app_role=(_env("APP_ROLE") or "web").lower(),
         port=int(_env("PORT") or "8000"),
         database_url=_env("DATABASE_URL"),
-        probe_token=_env("PROBE_TOKEN"),
         admin_token=_env("ADMIN_TOKEN"),
         web_dist=Path(_env("WEB_DIST") or _REPO_ROOT / "web" / "dist"),
         xhs_mcp_url=(_env("XHS_MCP_URL") or "").rstrip("/") or None,

@@ -15,6 +15,7 @@
 - 座舱 idea（v4.15，PLAN §6.11）：和场景卡同一张表、同样的 26 列（用户故事以主线车主为准、痛点/期望是草稿的痛点和
   期望的结果、需求洞察是用户需求、功能逻辑是第一个解法）；体验类型写「座舱 idea」，要点写用户需求，场景说明写
   主线车主的时刻原话和也出现在的场景；另加三列 3.0 方向、其他解法、证据（场景卡留空）。典型原声主线车主在前。
+- 座舱 idea 的原声挑法（v4.17，PLAN §7.7）：和 Idea 长条上露的两条一致，见 pick_idea_voices。
 """
 
 from __future__ import annotations
@@ -57,6 +58,12 @@ MARK_COLUMNS = ["标记时间", "标记人", "上次导出时间"]  # 只有入�
 NICKNAME_COLUMN = "车主昵称"
 MAX_LINKS = 20
 VOICE_CONTEXT = 80  # 典型原声：命中句前后各取多少字
+# 座舱 idea 的原声（v4.17）：说清了「卡在哪」或者是不满 / 不及预期的，才算贴题
+STUCK_KEY = "stuck"
+NEG_POLARITIES = {"不满", "不及预期"}
+STORY_LEVEL = "故事级"
+# 长条上只铺高亮部分：两段高亮之间只隔这么几个字时把中间的字带上，读起来不断开
+BRIDGE_CHARS = 6
 BEIJING = timezone(timedelta(hours=8))
 # 允许为空的列（方案 v4.12 第四节）；其余列缺了内容会在「导出说明」里列出来
 OPTIONAL_COLUMNS = {
@@ -408,6 +415,65 @@ async def load_cards(conn, study_id: int | list[int] | None, card_ids: list[int]
     return list(cards.values())
 
 
+def idea_voice_fits(review: dict[str, Any]) -> bool:
+    """座舱 idea 的一条口碑贴不贴题：说清了卡在哪，或者这条体验是不满 / 不及预期（夸的话不算）。"""
+    return STUCK_KEY in review["keys"] or bool(review.get("pols", set()) & NEG_POLARITIES)
+
+
+def _idea_rank(review: dict[str, Any]) -> tuple:
+    return (
+        STUCK_KEY not in review["keys"],
+        not (review.get("pols", set()) & NEG_POLARITIES),
+        STORY_LEVEL not in review.get("levels", set()),
+        -len(set(review["keys"]) - {"eval"}),
+        -(review["date"] or date.min).toordinal(),
+        review["id"],
+    )
+
+
+def order_idea_reviews(reviews: list[dict[str, Any]], first: int | None = None) -> list[dict[str, Any]]:
+    """座舱 idea 的口碑排序（v4.17，PLAN §7.7）：主线车主那条在前，除非它是夸的、又没说卡在哪——那就让给最贴的一条；
+    其余贴题的在前（说清卡在哪 > 不满 > 故事级 > 命中环节多 > 新），不贴题的排最后。不按车型分散。"""
+    ranked = sorted(reviews, key=_idea_rank)
+    main = next((r for r in reviews if r["id"] == first), None)
+    lead = main if main and idea_voice_fits(main) else next((r for r in ranked if idea_voice_fits(r)), main)
+    rest = [r for r in ranked if r is not lead]
+    head = [lead] if lead else []
+    return head + [r for r in rest if idea_voice_fits(r)] + [r for r in rest if not idea_voice_fits(r)]
+
+
+def pick_idea_voices(reviews: list[dict[str, Any]], n: int, first: int | None = None) -> list[dict[str, Any]]:
+    """Idea 长条和导出的典型原声：排第一的那条 + 其余贴题的、不同车主的，最多 n 条；没有贴题的第二条就只给 1 条。"""
+    ordered = order_idea_reviews(reviews, first)
+    if not ordered:
+        return []
+    picked = [ordered[0]]
+    for r in ordered[1:]:
+        if len(picked) >= n:
+            break
+        if idea_voice_fits(r) and r["owner"] not in {p["owner"] for p in picked}:
+            picked.append(r)
+    return picked
+
+
+def highlight_pieces(bodies: dict[int, str], hits: list[dict[str, Any]], bridge: int = BRIDGE_CHARS) -> list[str]:
+    """一条口碑里命中的部分，按原文顺序（v4.17 长条原声）：重叠的合并；同一分段里只隔 bridge 个字以内的连起来，
+    中间的字照原文带上；每一段都是分段正文的逐字子串。"""
+    spans = sorted((h["seq"], h["start"], h["end"]) for h in hits if h["end"] > h["start"])
+    merged: list[list[int]] = []
+    for seq, start, end in spans:
+        if merged and merged[-1][0] == seq and start <= merged[-1][2] + bridge:
+            merged[-1][2] = max(merged[-1][2], end)
+        else:
+            merged.append([seq, start, end])
+    pieces = []
+    for seq, start, end in merged:
+        text = (bodies.get(seq) or "")[start:end].strip()
+        if text:
+            pieces.append(text)
+    return pieces
+
+
 def pick_voices(reviews: list[dict[str, Any]], kind: str, n: int | None = None,
                 first: int | None = None) -> list[dict[str, Any]]:
     """从一张卡的口碑里挑典型原声。reviews：[{id, keys, date, owner, vehicle, points}]（points 可以没有）。
@@ -455,7 +521,7 @@ async def load_voices(
         """
         SELECT ce.card_id, ce.kind, ce.review_id, ce.node_key, en.role, en.section_seq, en.start_pos, en.end_pos,
                s.name, r.spec_name, r.post_time, r.username, r.platform, r.show_id,
-               coalesce(r.author_id, r.username, 'review:' || r.id), r.xhs_token, r.title, e.point
+               coalesce(r.author_id, r.username, 'review:' || r.id), r.xhs_token, r.title, e.point, e.polarity, e.level
         FROM card_evidence ce
         JOIN experience_nodes en ON en.id = ce.experience_node_id
         JOIN experiences e ON e.id = en.experience_id
@@ -467,13 +533,17 @@ async def load_voices(
     )
     groups: dict[tuple[int, str], dict[int, dict[str, Any]]] = defaultdict(dict)
     for (card_id, kind, review_id, key, role, seq, start, end,
-         vehicle, spec, posted, username, platform, show_id, owner, token, title, point) in await cur.fetchall():
+         vehicle, spec, posted, username, platform, show_id, owner, token, title, point, polarity, level) in await cur.fetchall():
         review = groups[(card_id, kind)].setdefault(review_id, {
             "id": review_id, "keys": set(), "hits": [], "date": posted, "owner": owner, "vehicle": vehicle,
             "spec": spec or "", "nickname": username or "", "url": review_url(platform, show_id, token),
-            "platform": platform, "title": title or "", "points": set(),
+            "platform": platform, "title": title or "", "points": set(), "pols": set(), "levels": set(),
         })
         review["keys"].add(key)
+        if polarity:
+            review["pols"].add(polarity)
+        if level:
+            review["levels"].add(level)
         review["hits"].append({"key": key, "role": role, "seq": seq, "start": start, "end": end})
         if point and kind == "support":
             review["points"].add(point)
@@ -488,7 +558,11 @@ async def load_voices(
     for (card_id, kind), reviews in groups.items():
         if not want.get(kind):
             continue
-        for review in pick_voices(list(reviews.values()), kind, want[kind], first.get(card_id) if kind == "support" else None):
+        if kind == "support" and card_id in first:
+            chosen = pick_idea_voices(list(reviews.values()), want[kind], first[card_id])
+        else:
+            chosen = pick_voices(list(reviews.values()), kind, want[kind], first.get(card_id) if kind == "support" else None)
+        for review in chosen:
             focus = min(review["hits"], key=lambda h: (ROLE_PRIORITY.get(h["role"], 9), h["seq"], h["start"]))
             picked.append((card_id, kind, review, focus))
     if not picked:
@@ -506,7 +580,10 @@ async def load_voices(
         if not snip["text"]:
             continue
         role_of = {h["key"]: h["role"] for h in review["hits"]}
+        bodies = {seq: sections.get((review["id"], seq), ("", None, ""))[2] for seq in {h["seq"] for h in review["hits"]}}
         out[card_id][kind].append({
+            # 只铺高亮的部分（v4.17 Idea 长条）
+            "pieces": highlight_pieces(bodies, review["hits"]),
             "review_id": review["id"], "seq": focus["seq"], "text": snip["text"], "lead": snip["lead"],
             "tail": snip["tail"], "marks": [{**m, "role": role_of.get(m["key"], "")} for m in snip["marks"]],
             "keys": sorted(review["keys"]), "section": name, "score": score,

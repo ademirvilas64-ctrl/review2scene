@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CardFace, CardMark } from "../api/types";
 import { GENERAL_SCENE } from "./grouping";
 import {
-  DEFAULT_IDEA_LIST, firstSolution, groupIdeas, ideaDirection, ideaListSearch, ideaPath, matchesIdea, parseIdeaList,
+  DEFAULT_IDEA_LIST, groupIdeas, ideaDirection, ideaListSearch, matchesIdea, parseIdeaList, sceneDirectory,
 } from "./ideas";
 
 function idea(over: Partial<CardFace>): CardFace {
@@ -55,7 +55,6 @@ describe("Idea 页", () => {
     expect([a, b].filter((c) => matchesIdea(c, { ...s, q: "代驾 后备箱" }, marked)).map((c) => c.id)).toEqual([1]);
     expect([a, b].filter((c) => matchesIdea(c, { ...s, q: "代驾 腰" }, marked))).toEqual([]);
     expect(ideaDirection(idea({ agent_direction: null }))).toBe("待定");
-    expect(firstSolution(a)).toBe("饭局当天提前提醒腾出后备箱");
   });
 
   it("按 10 个用车场景分组：工作、家庭、个人在前，通用最后；组内有故事的在前，再按车主数", () => {
@@ -69,6 +68,13 @@ describe("Idea 页", () => {
     const groups = groupIdeas(ideas, ORDER);
     expect(groups.map((g) => g.scene)).toEqual(["工作 - 休闲商务社交", "家庭 - 中长途出游", GENERAL_SCENE]);
     expect(groups[0].ideas.map((c) => c.id)).toEqual([5, 4, 3]);
-    expect(ideaPath(11, "R2S-11-05")).toBe("/studies/11/ideas/R2S-11-05");
+  });
+
+  it("场景目录：四组按场景库顺序，0 条的场景也列出来，组名后是合计", () => {
+    const dir = sceneDirectory(ORDER, new Map([["工作 - 工作代步", 6], ["个人 - 车内独处", 3], [GENERAL_SCENE, 109]]));
+    expect(dir.map((g) => [g.domain, g.count])).toEqual([["工作", 6], ["家庭", 0], ["个人", 3], ["通用", 109]]);
+    expect(dir[0].scenes.map((s) => [s.label, s.count])).toEqual([["工作代步", 6], ["休闲商务社交", 0], ["正式商务接送", 0]]);
+    expect(dir[0].scenes[0].scene).toBe("工作 - 工作代步");
+    expect(dir[3].scenes).toEqual([{ scene: GENERAL_SCENE, label: GENERAL_SCENE, count: 109 }]);
   });
 });

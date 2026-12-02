@@ -198,7 +198,7 @@ def test_idea_stages_advance_in_order(db):
         with psycopg.connect(TEST_URL, autocommit=True) as conn:
             conn.execute("UPDATE tasks SET status=%s WHERE study_id=%s AND task_type=%s", (status, db, stage))
 
-    order = ["theme_cell", "voices", "points", "write_idea", "relate"]
+    order = ["theme_cell", "voices", "points", "write_idea", "relate", "overview"]
     for i, stage in enumerate(order):
         advance()
         assert stages() == order[: i + 1]

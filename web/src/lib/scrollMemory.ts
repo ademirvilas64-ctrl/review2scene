@@ -12,6 +12,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigationType } from "react-router";
+import { withoutDrawer } from "./drawer";
 
 export interface SavedScroll {
   y: number;
@@ -121,7 +122,9 @@ export function restore(saved: SavedScroll | null, lastCard: string | null): Res
 export function useScrollMemory(ready: boolean, anchors = false): void {
   const location = useLocation();
   const navType = useNavigationType();
-  const path = location.pathname + location.search;
+  // Idea 抽屉开关、翻上一条下一条只改查询串里的抽屉部分，不算换了一个列表（v4.16）
+  const rest = withoutDrawer(new URLSearchParams(location.search)).toString();
+  const path = location.pathname + (rest ? `?${rest}` : "");
   const key = SCROLL_PREFIX + path;
   const wanted = useRef(
     navType === "POP" || Boolean((location.state as { restoreScroll?: boolean } | null)?.restoreScroll),

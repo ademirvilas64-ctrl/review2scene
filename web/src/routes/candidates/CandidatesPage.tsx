@@ -1,12 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Download } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { download, errorText } from "../../api/client";
 import { useCandidates } from "../../api/queries";
 import type { CandidateItem, Facet } from "../../api/types";
+import IdeaDrawer from "../../components/idea/IdeaDrawer";
+import { useIdeaDrawer } from "../../components/idea/useIdeaDrawer";
 import { useMarkActions } from "../../components/marks/MarkProvider";
+import { keepDrawer } from "../../lib/drawer";
 import { markTime } from "../../lib/operator";
 import {
   DEFAULT_CANDIDATES, DEFAULT_DETAIL, candidateSearch, detailSearch, parseCandidates,
@@ -38,7 +41,7 @@ function Select({ label, value, options, all, onChange }: {
   );
 }
 
-const Row = memo(function Row({ item, picked, from, onPick, onUnmark, onAck, onOpen }: {
+const Row = memo(function Row({ item, picked, from, onPick, onUnmark, onAck, onOpen, onIdea }: {
   item: CandidateItem;
   picked: boolean;
   from: string;
@@ -46,10 +49,18 @@ const Row = memo(function Row({ item, picked, from, onPick, onUnmark, onAck, onO
   onUnmark: (id: number) => void;
   onAck: (id: number) => void;
   onOpen: () => void;
+  /** 座舱 idea（v4.16）：在这一页的右侧抽屉里打开，evidence 是直接看口碑原文 */
+  onIdea: (no: string, evidence: boolean) => void;
 }) {
   const alive = item.card_id !== null;
+  const isIdea = item.kind === "idea";
   const detail = `/studies/${item.study.id}/cards/${encodeURIComponent(item.no)}`;
   const back = { from };
+  const ideaClick = (evidence: boolean) => (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    onIdea(item.no, evidence);
+  };
   const names = item.vehicles;
   return (
     <div className={`cand-row${alive ? "" : " gone"}`}>
@@ -69,7 +80,9 @@ const Row = memo(function Row({ item, picked, from, onPick, onUnmark, onAck, onO
           )}
           {item.no}
         </span>
-        {alive ? (
+        {alive && isIdea ? (
+          <Link to={detail} onClick={ideaClick(false)} title={item.title}>{item.title}</Link>
+        ) : alive ? (
           <Link to={detail} state={back} onClick={onOpen} title={item.title}>{item.title}</Link>
         ) : (
           <span className="cand-gone-title" title={item.title}>{item.title}</span>
@@ -110,7 +123,7 @@ const Row = memo(function Row({ item, picked, from, onPick, onUnmark, onAck, onO
         {item.owner_count !== null && <div className="cand-sub">（{item.owner_count} 位车主）</div>}
       </div>
       <div>
-        <Link to={`/studies/${item.study.id}/cards`} title="回到这个研究的场景卡">{item.study.short_id}</Link>
+        <Link to={`/studies/${item.study.id}/${isIdea ? "ideas" : "cards"}`} title="打开这个研究">{item.study.short_id}</Link>
       </div>
       <div>
         <div className="cand-one" title={item.marker.label}>{item.marker.label}</div>
@@ -121,8 +134,8 @@ const Row = memo(function Row({ item, picked, from, onPick, onUnmark, onAck, onO
         {alive && (
           <Link
             to={detail + detailSearch({ ...DEFAULT_DETAIL, tab: "evidence" })}
-            state={back}
-            onClick={onOpen}
+            state={isIdea ? undefined : back}
+            onClick={isIdea ? ideaClick(true) : onOpen}
           >
             原文
           </Link>
@@ -168,8 +181,11 @@ export default function CandidatesPage() {
 
   const update = (patch: Partial<CandidateState>) => {
     setPicked(new Set());
-    setSp(new URLSearchParams(candidateSearch({ ...state, ...patch })), { replace: true });
+    setSp((prev) => keepDrawer(prev, new URLSearchParams(candidateSearch({ ...state, ...patch }))), { replace: true });
   };
+  const drawer = useIdeaDrawer();
+  const { idea: openIdea, open: openDrawer, go: goDrawer } = drawer;
+  const ideaSequence = useMemo(() => items.filter((i) => i.kind === "idea" && i.card_id !== null).map((i) => i.no), [items]);
 
   // 表格在页面里的起点：上面的筛选条、提醒条高度会变，每次画完量一下
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -227,6 +243,11 @@ export default function CandidatesPage() {
         void actions.unmark({ markIds: [id] });
       },
       ack: (id: number) => void actions.ack([id]),
+      idea: (no: string, evidence: boolean) => {
+        const detail = evidence ? { ...DEFAULT_DETAIL, tab: "evidence" as const } : undefined;
+        if (openIdea) goDrawer(no, detail);
+        else openDrawer(no, detail);
+      },
       open: () => {
         try {
           sessionStorage.setItem(SCROLL_KEY, JSON.stringify({ search, y: window.scrollY }));
@@ -235,7 +256,7 @@ export default function CandidatesPage() {
         }
       },
     }),
-    [actions, search],
+    [actions, search, openIdea, openDrawer, goDrawer],
   );
 
   const pickedItems = items.filter((i) => picked.has(i.id));
@@ -315,8 +336,8 @@ export default function CandidatesPage() {
             入库候选{first ? ` · ${first.total} 张` : ""}
           </h1>
           <p className="lead">
-            所有研究里标记过的场景卡都在这里{first && first.total !== first.all ? `，当前筛选出 ${first.total} 张，一共 ${first.all} 张` : ""}。
-            导出的表格按场景库的列排好，每张卡带两三条车主原话，供改写时对照。
+            所有研究里标记过的 idea 和场景卡都在这里{first && first.total !== first.all ? `，当前筛选出 ${first.total} 张，一共 ${first.all} 张` : ""}。
+            导出的表格按场景库的列排好，每条带两三条车主原话，供改写时对照。点 idea 的标题在右边打开详情。
           </p>
         </div>
         <div className="cand-head-actions">
@@ -414,7 +435,7 @@ export default function CandidatesPage() {
       {isLoading && <p className="hint">加载中…</p>}
       {first && first.all === 0 && (
         <p className="hint">
-          还没有标记任何卡。在场景卡列表或详情页点卡片右上角的书签，标记过的卡就会汇总到这里。
+          还没有标记。在 Idea 页（或场景卡列表）点右边的书签，标记过的就会汇总到这里。
         </p>
       )}
       {first && first.all > 0 && first.total === 0 && <p className="hint">当前筛选下没有标记的卡。</p>}
@@ -465,6 +486,7 @@ export default function CandidatesPage() {
                     onUnmark={handlers.unmark}
                     onAck={handlers.ack}
                     onOpen={handlers.open}
+                    onIdea={handlers.idea}
                   />
                 </div>
               );
@@ -473,6 +495,16 @@ export default function CandidatesPage() {
           {isFetchingNextPage && <p className="hint cand-more">正在取下一批…</p>}
           {!hasNextPage && items.length > 30 && <p className="meta cand-more">共 {items.length} 张，到底了</p>}
         </div>
+      )}
+      {drawer.idea && (
+        <IdeaDrawer
+          cardNo={drawer.idea}
+          sequence={ideaSequence}
+          detail={drawer.detail}
+          onDetail={drawer.setDetail}
+          onNavigate={drawer.go}
+          onClose={drawer.close}
+        />
       )}
     </main>
   );

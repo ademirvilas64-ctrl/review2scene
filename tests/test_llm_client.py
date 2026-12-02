@@ -156,3 +156,11 @@ def test_success_callback_runs_on_each_success(monkeypatch):
     with pytest.raises(llm.LlmConfigError):
         asyncio.run(fail())
     assert calls == ["ok", "ok"]
+
+
+def test_endpoint_helpers_merge_and_mask():
+    assert llm.chat_endpoint("https://gw.example.com/v1/chat/completions") == "https://gw.example.com/v1/chat/completions"
+    assert llm.models_endpoint("https://gw.example.com/v1") == "https://gw.example.com/v1/models"
+    merged = llm.deep_merge({"thinking": {"type": "enabled"}}, {"thinking": {"budget_tokens": 512}, "x": 1})
+    assert merged == {"thinking": {"type": "enabled", "budget_tokens": 512}, "x": 1}
+    assert "sk-123" not in llm.sanitize("bad key sk-123 rejected", "sk-123")

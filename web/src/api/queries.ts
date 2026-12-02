@@ -7,11 +7,16 @@ import type {
   CandidatePage,
   CardDetail,
   CardList,
+  DeletePreviewItem,
   EvidencePage,
   FilteredVoices,
   MergedCardList,
+  PlatformStatus,
   ReviewDetail,
   StudyMarks,
+  StudyBrief,
+  StudyProgress,
+  StudySummary,
   ThemeDetail,
   ThemeOverview,
   VehicleSearch,
@@ -68,24 +73,27 @@ export interface EvidenceFilter {
   veh: number | null;
 }
 
-function evidenceUrl(cardNo: string, f: EvidenceFilter, cursor: number): string {
-  const sp = new URLSearchParams({ view: f.view, cursor: String(cursor), limit: String(EVIDENCE_PAGE) });
+/** Idea 抽屉里的口碑原文一次铺 10 条（v4.17） */
+export const IDEA_EVIDENCE_PAGE = 10;
+
+function evidenceUrl(cardNo: string, f: EvidenceFilter, cursor: number, limit: number): string {
+  const sp = new URLSearchParams({ view: f.view, cursor: String(cursor), limit: String(limit) });
   if (f.node) sp.set("node", f.node);
   if (f.veh !== null) sp.set("vehicle", String(f.veh));
   return `/api/cards/${encodeURIComponent(cardNo)}/evidence?${sp}`;
 }
 
-function evidenceOptions(cardNo: string, f: EvidenceFilter) {
+function evidenceOptions(cardNo: string, f: EvidenceFilter, limit = EVIDENCE_PAGE) {
   return {
-    queryKey: ["evidence", cardNo, f.view, f.node, f.veh] as const,
-    queryFn: ({ pageParam }: { pageParam: number }) => api<EvidencePage>(evidenceUrl(cardNo, f, pageParam)),
+    queryKey: ["evidence", cardNo, f.view, f.node, f.veh, limit] as const,
+    queryFn: ({ pageParam }: { pageParam: number }) => api<EvidencePage>(evidenceUrl(cardNo, f, pageParam, limit)),
     initialPageParam: 0,
     getNextPageParam: (last: EvidencePage) => last.next_cursor ?? undefined,
   };
 }
 
-export function useEvidence(cardNo: string, f: EvidenceFilter) {
-  return useInfiniteQuery(evidenceOptions(cardNo, f));
+export function useEvidence(cardNo: string, f: EvidenceFilter, limit = EVIDENCE_PAGE, enabled = true) {
+  return useInfiniteQuery({ ...evidenceOptions(cardNo, f, limit), enabled });
 }
 
 /** 详情打开时预取第一页口碑摘要，切到"口碑原文"页签时不用等。 */
@@ -96,8 +104,8 @@ export function usePrefetchEvidence(cardNo: string) {
   }, [qc, cardNo]);
 }
 
-export function prefetchEvidence(qc: QueryClient, cardNo: string) {
-  return qc.prefetchInfiniteQuery(evidenceOptions(cardNo, { view: "support", node: null, veh: null }));
+export function prefetchEvidence(qc: QueryClient, cardNo: string, limit = EVIDENCE_PAGE) {
+  return qc.prefetchInfiniteQuery(evidenceOptions(cardNo, { view: "support", node: null, veh: null }, limit));
 }
 
 export function useReview(reviewId: number | null, cardNo: string) {
@@ -190,7 +198,65 @@ export function useVehicleSearch(q: string) {
   });
 }
 
-/** 研究记录搜索（v4.14）：返回对上的研究 id。 */
+/** 研究库（v4.16）：有进行中的研究时每 5 秒刷新一次，卡片上的进度跟着走。 */
+export function useStudies() {
+  return useQuery({
+    queryKey: ["studies"],
+    queryFn: () => api<StudySummary[]>("/api/studies"),
+    refetchInterval: (q) => (q.state.data?.some((s) => s.status === "pending" || s.status === "running") ? 5000 : false),
+  });
+}
+
+/** 一项研究的进度（结果页页头、研究过程页签共用）：做完以前每 3 秒刷新。 */
+export function useStudyProgress(studyId: number) {
+  return useQuery({
+    queryKey: ["progress", studyId],
+    queryFn: () => api<StudyProgress>(`/api/studies/${studyId}/progress`),
+    refetchInterval: (q) => (q.state.data && ["done", "failed"].includes(q.state.data.status) ? false : 3000),
+  });
+}
+
+/** 运行状态（v4.16）：所有人可看。 */
+export function useStatus() {
+  return useQuery({
+    queryKey: ["status"],
+    queryFn: () => api<PlatformStatus>("/api/status"),
+    refetchInterval: 30_000,
+  });
+}
+
+/** 最近删除（v4.18）：3 天以内删掉的研究。 */
+export function useDeletedStudies() {
+  return useQuery({
+    queryKey: ["studies", "deleted"],
+    queryFn: () => api<{ items: StudyBrief[]; restore_days: number }>("/api/studies/deleted"),
+  });
+}
+
+export function deletePreview(ids: number[]) {
+  return api<{ items: DeletePreviewItem[]; restore_days: number }>("/api/studies/delete-preview", {
+    method: "POST", body: { ids },
+  });
+}
+
+export function deleteStudies(ids: number[], name: string, code: string) {
+  return api<{ deleted: number[]; restore_days: number }>("/api/studies/delete", {
+    method: "POST", body: { ids, name, code },
+  });
+}
+
+export function restoreStudies(ids: number[]) {
+  return api<{ restored: number[] }>("/api/studies/restore", { method: "POST", body: { ids } });
+}
+
+/** 删除、恢复以后要重取的：研究库、搜索、最近删除、入库候选、运行状态、车型搜索的「研究过」 */
+export function refreshAfterTrash(qc: QueryClient) {
+  for (const key of ["studies", "study-search", "marks", "status", "vehicle-search", "progress", "merged-cards"]) {
+    void qc.invalidateQueries({ queryKey: [key] });
+  }
+}
+
+/** 研究库搜索（v4.14）：返回对上的研究 id。 */
 export function useStudySearch(q: string) {
   return useQuery({
     queryKey: ["study-search", q],

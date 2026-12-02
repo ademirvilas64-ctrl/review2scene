@@ -286,9 +286,10 @@ def hit_dict(h: Hit) -> dict[str, Any]:
 
 
 def match_studies(query: str, studies: list[dict[str, Any]]) -> list[int]:
-    """研究记录搜索（PLAN §10.3 v4.14）：车型用同一套匹配规则，另外按研究编号（「R2S-6」「6」）、发起人搜。
+    """研究记录搜索（PLAN §10.3 v4.14）：车型用同一套匹配规则，另外按研究编号（「R2S-6」「6」）、发起人、
+    研究用途（v4.16）搜。
 
-    studies：[{id, short_id, initiator, series: [(车系编号, 车系名, 品牌)]}]；返回对上的研究 id，顺序不变。"""
+    studies：[{id, short_id, initiator, purpose, series: [(车系编号, 车系名, 品牌)]}]；返回对上的研究 id，顺序不变。"""
     q = normalize(query)
     if not q:
         return [s["id"] for s in studies]
@@ -299,8 +300,10 @@ def match_studies(query: str, studies: list[dict[str, Any]]) -> list[int]:
     out = []
     for s in studies:
         who = normalize(s.get("initiator") or "")
+        purpose = normalize(s.get("purpose") or "")
         by_id = normalize(s["short_id"]).startswith(q) or (q.isdigit() and int(q) == s["id"])
         by_who = bool(who) and (q in who or (ascii_word and len(q) >= 2 and q in pinyin_of(who)[0]))
-        if by_id or by_who or any(sid in series_hit for sid, _, _ in s["series"]):
+        by_purpose = bool(purpose) and q in purpose
+        if by_id or by_who or by_purpose or any(sid in series_hit for sid, _, _ in s["series"]):
             out.append(s["id"])
     return out

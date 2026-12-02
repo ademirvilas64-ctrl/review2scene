@@ -15,7 +15,7 @@
   第一次调模型成功时就清（写卡这种长任务要跑二三十分钟，等它做完的话，模型服务早恢复了页面还写着"暂停"）。
 - 一个研究的抓取和抽取都停下后，依次推进各分析阶段，最后更新研究状态：
   出场景卡的研究（v4.14 及以前发起的）theme_cell → points → write_card → relate；
-  出座舱 idea 的研究（v4.15 起新发起的）theme_cell → voices → points → write_idea → relate。
+  出座舱 idea 的研究（v4.15 起新发起的）theme_cell → voices → points → write_idea → relate → overview（v4.17 研究概述）。
 """
 
 from __future__ import annotations
@@ -41,10 +41,12 @@ from app.stages import xhs_collect
 from app.stages.cards import run_write_cards
 from app.stages.extract import PROMPT_VERSION as EXTRACT_VERSION, extract_review
 from app.stages.ideas import run_write_ideas
+from app.stages.overview import run_overview
 from app.stages.points import run_points
 from app.stages.relate import run_relate
 from app.stages.theme_cell import run_theme_cell
 from app.stages.voices import run_voices
+from app.trash import purge_expired
 from app.worker.semaphores import autohome_wait, configure as configure_sems, llm_semaphore
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ MAX_ATTEMPTS = 3
 FETCH_INFLIGHT = 2
 XHS_INFLIGHT = 1
 REAP_EVERY = 30
+PURGE_EVERY = 3600  # 每小时查一次有没有删了满 3 天的研究
 HEARTBEAT_EVERY = 10
 WORKER_ID = socket.gethostname()
 _RUNNING: set[int] = set()  # 本进程正在跑的任务 id
@@ -65,12 +68,12 @@ _BACKGROUND: set[asyncio.Task] = set()  # 清提示的后台协程，留着引�
 
 FETCH_TYPES = ("fetch_list", "fetch_detail")
 XHS_TYPES = xhs_collect.FETCH_TYPES
-MODEL_TYPES = ("extract", "xhs_screen", "theme_cell", "voices", "points", "write_card", "write_idea", "relate")
-STAGES = ("theme_cell", "voices", "points", "write_card", "write_idea", "relate")
+MODEL_TYPES = ("extract", "xhs_screen", "theme_cell", "voices", "points", "write_card", "write_idea", "relate", "overview")
+STAGES = ("theme_cell", "voices", "points", "write_card", "write_idea", "relate", "overview")
 # 各种研究依次推进的分析阶段（PLAN §6.9–§6.11 v4.15）
 PIPELINES = {
     "cards": ("theme_cell", "points", "write_card", "relate"),
-    "ideas": ("theme_cell", "voices", "points", "write_idea", "relate"),
+    "ideas": ("theme_cell", "voices", "points", "write_idea", "relate", "overview"),
 }
 
 HEARTBEAT_DDL = """
@@ -98,6 +101,7 @@ async def _claim_task(conn: psycopg.AsyncConnection, types: tuple[str, ...]) -> 
         WHERE id = (
             SELECT id FROM tasks
             WHERE status IN ('pending', 'retry') AND scheduled_at <= now() AND task_type = ANY(%s)
+              AND NOT EXISTS (SELECT 1 FROM studies s WHERE s.id = tasks.study_id AND s.deleted_at IS NOT NULL)
             ORDER BY CASE task_type WHEN 'fetch_list' THEN 1 ELSE 0 END, scheduled_at, id
             LIMIT 1
             FOR UPDATE SKIP LOCKED
@@ -222,8 +226,10 @@ async def _advance(conn: psycopg.AsyncConnection, study_id: int) -> None:
     active, stage_failed = await cur.fetchone()
     if active:
         return
-    cur = await conn.execute("SELECT pipeline FROM studies WHERE id=%s", (study_id,))
+    cur = await conn.execute("SELECT pipeline, deleted_at FROM studies WHERE id=%s", (study_id,))
     row = await cur.fetchone()
+    if row and row[1] is not None:
+        return  # 删掉的研究（v4.18）：正在跑的任务跑完就停，不往下推进
     stages = PIPELINES.get(row[0] if row else "cards", PIPELINES["cards"])
     cur = await conn.execute(
         "SELECT task_type, bool_or(status = 'done') FROM tasks WHERE study_id=%s AND task_type = ANY(%s) GROUP BY 1",
@@ -418,6 +424,10 @@ async def _handle_relate(conn: psycopg.AsyncConnection, task: dict, settings) ->
     await run_relate(task["study_id"])
 
 
+async def _handle_overview(conn: psycopg.AsyncConnection, task: dict, settings) -> None:
+    await run_overview(task["study_id"], settings, llm_semaphore())
+
+
 _HANDLERS = {
     "fetch_list": _handle_fetch_list,
     "fetch_detail": _handle_fetch_detail,
@@ -431,6 +441,7 @@ _HANDLERS = {
     "write_card": _handle_write_card,
     "write_idea": _handle_write_idea,
     "relate": _handle_relate,
+    "overview": _handle_overview,
 }
 
 
@@ -497,6 +508,7 @@ async def _loop(stop: asyncio.Event) -> None:
     modeling: set[asyncio.Task] = set()
     xhs_fetching: set[asyncio.Task] = set()
     last_reap = 0.0
+    last_purge = 0.0
     while not stop.is_set():
         try:
             settings = await load_settings()
@@ -507,6 +519,9 @@ async def _loop(stop: asyncio.Event) -> None:
                 if time.monotonic() - last_reap > REAP_EVERY:
                     await _reap_orphans(conn)
                     last_reap = time.monotonic()
+                if time.monotonic() - last_purge > PURGE_EVERY:
+                    await purge_expired(conn)  # 删了满 3 天的研究彻底删除（v4.18）
+                    last_purge = time.monotonic()
                 pools = ((modeling, model_cap, MODEL_TYPES), (fetching, FETCH_INFLIGHT, FETCH_TYPES),
                          (xhs_fetching, XHS_INFLIGHT, XHS_TYPES))
                 for pool, cap, types in pools:

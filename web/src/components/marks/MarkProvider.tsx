@@ -1,4 +1,4 @@
-/** 标记操作（PLAN §7.9 v4.12）：标记、取消与撤销、第一次标记时问称呼、底部提示条。
+/** 标记操作（PLAN §7.9 v4.12）：标记、取消与撤销、第一次标记时问称呼（发起研究时填过发起人的不再问，v4.16）、底部提示条。
  *  标记存在平台数据库里，这里不做本地状态：每次操作后重新取一遍，所有页面看到的是同一份。 */
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -19,6 +19,8 @@ interface MarkApi {
   /** 重算后的变化提示点「知道了」 */
   ack: (markIds: number[]) => Promise<void>;
   editName: () => void;
+  /** 发起研究时填的发起人就是这个称呼（v4.16）：记下来，标记时不再问 */
+  saveName: (name: string) => void;
   notify: (text: string, tone?: "info" | "error") => void;
 }
 
@@ -158,6 +160,11 @@ export default function MarkProvider({ children }: { children: ReactNode }) {
     setAsking({ pending: null });
   }, []);
 
+  const saveName = useCallback((value: string) => {
+    setOperatorName(value);
+    setName(operatorName());
+  }, []);
+
   function settle(value: string) {
     const pending = asking?.pending ?? null;
     setOperatorName(value);
@@ -172,8 +179,8 @@ export default function MarkProvider({ children }: { children: ReactNode }) {
   }
 
   const value = useMemo<MarkApi>(
-    () => ({ name, label: markerLabel(name, operatorCode()), mark, unmark, ack, editName, notify }),
-    [name, mark, unmark, ack, editName, notify],
+    () => ({ name, label: markerLabel(name, operatorCode()), mark, unmark, ack, editName, saveName, notify }),
+    [name, mark, unmark, ack, editName, saveName, notify],
   );
 
   return (

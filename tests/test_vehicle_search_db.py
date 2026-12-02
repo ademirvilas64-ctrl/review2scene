@@ -104,12 +104,18 @@ def test_review_count_cached_for_a_week_and_studied_first(client):
               if x["seriesname"] == "问界M9")
     assert m9["review_count"] == 2263 and m9["count_fresh"]
 
-    # 研究过的车：排在同档前面，口碑数用抓取时记下的
+    # 研究过的车（研究库里有它的研究）：排在同档前面，口碑数用抓取时记下的
     with psycopg.connect(TEST_URL, autocommit=True) as conn:
         conn.execute("INSERT INTO series (id, autohome_id, name, brand, review_count) VALUES (4427, 4427, '蔚来ES8', '蔚来', 2300)")
         conn.execute("INSERT INTO series (id, autohome_id, name, brand, review_count) VALUES (8184, 8184, '比亚迪M9', '比亚迪', 120)")
+        study = conn.execute("INSERT INTO studies (short_id, series_ids) VALUES ('R2S-1', '{8184, 4427}') RETURNING id").fetchone()[0]
     items = client.get("/api/vehicles/search", params={"q": "M9"}).json()["items"]
     assert items[0]["seriesname"] == "比亚迪M9" and items[0]["studied"] and items[0]["review_count"] == 120
+    # 研究删掉了就不算研究过（v4.18），口碑数照样记着
+    with psycopg.connect(TEST_URL, autocommit=True) as conn:
+        conn.execute("UPDATE studies SET deleted_at = now() WHERE id = %s", (study,))
+    byd = next(x for x in client.get("/api/vehicles/search", params={"q": "M9"}).json()["items"] if x["seriesname"] == "比亚迪M9")
+    assert not byd["studied"] and byd["review_count"] == 120
     assert client.post("/api/vehicles/4427/review-count").json()["review_count"] == 2300
     assert FakeAutohome.count_calls == 1
 

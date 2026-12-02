@@ -28,7 +28,7 @@ SLUG = "review2scene--mdou2"
 SITE = f"https://{SLUG}.modelbest.co"
 REPO_URL = "https://codehub.devcloud.cn-north-4.huaweicloud.com/dd24575f5a4a4b9abfbdbf7e2d0061bd/review2scene--mdou2.git"
 SECRETS_FILE = ROOT / ".env.mdou2"
-SECRET_NAMES = ("ADMIN_TOKEN", "PROBE_TOKEN", "MODEL_SECRET_KEY", "POSTGRES_PASSWORD", "XHS_MCP_TOKEN")
+SECRET_NAMES = ("ADMIN_TOKEN", "MODEL_SECRET_KEY", "POSTGRES_PASSWORD", "XHS_MCP_TOKEN")
 SKILL_DIR = Path.home() / ".claude" / "skills" / "mdou2-deploy"
 # 只上传构建要用的文件；git 忽略的（.env*、node_modules、dist…）不进包
 UPLOAD_PATHS = ["app", "web", "requirements.txt", "deploy/Dockerfile", "deploy/Dockerfile.postgres",
@@ -106,7 +106,7 @@ def desired_env(s: dict[str, str]) -> dict[str, dict[str, str]]:
     xhs = {"XHS_MCP_URL": XHS_URL, "XHS_MCP_TOKEN": s["XHS_MCP_TOKEN"]}
     return {
         "web": {"DATABASE_URL": db_url, "MODEL_SECRET_KEY": s["MODEL_SECRET_KEY"],
-                "ADMIN_TOKEN": s["ADMIN_TOKEN"], "PROBE_TOKEN": s["PROBE_TOKEN"], **xhs},
+                "ADMIN_TOKEN": s["ADMIN_TOKEN"], **xhs},
         "worker": {"APP_ROLE": "worker", "DATABASE_URL": db_url, "MODEL_SECRET_KEY": s["MODEL_SECRET_KEY"], **xhs},
         "db": {"POSTGRES_USER": "r2s", "POSTGRES_DB": "r2s", "POSTGRES_PASSWORD": s["POSTGRES_PASSWORD"],
                "PGDATA": PGDATA},

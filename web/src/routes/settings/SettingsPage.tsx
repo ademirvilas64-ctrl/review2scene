@@ -1,7 +1,11 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { Lock, LockOpen } from "lucide-react";
 import { Fragment, useEffect, useState, type FormEvent } from "react";
+import { NavLink, useParams } from "react-router";
 import { api, getAdminToken, setAdminToken } from "../../api/client";
 import { cleanToken } from "../../lib/token";
 import { ErrorBox, ParamsTable, Section, SMALL, message, type Param } from "./shared";
+import StatusPanel from "./StatusPanel";
 import { XhsAccountSection, XhsSearchSection } from "./XhsSettings";
 
 type Service = { id: number; name: string; base_url: string; api_key_tail: string; is_active: boolean };
@@ -21,17 +25,85 @@ const ROLE_LABELS: Record<string, string> = {
   verify: "校验",
 };
 
+const TABS = [
+  { id: "status", label: "运行状态" },
+  { id: "models", label: "模型" },
+  { id: "xhs", label: "小红书" },
+  { id: "params", label: "运行参数" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
+
+/** 右上角的管理员口令：输一次，本标签页里各栏都能改；不输只能看。 */
+function AdminLock({ isAdmin, onChange }: { isAdmin: boolean; onChange: (token: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // 保存前先核对一次口令：不对就当场说，不用等到改设置时才发现
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const value = cleanToken(draft);
+    if (!value) return;
+    setBusy(true);
+    setError(null);
+    setAdminToken(value);
+    try {
+      await api("/api/settings/check", { admin: true });
+      onChange(value);
+      setEditing(false);
+      setDraft("");
+    } catch (err) {
+      setAdminToken("");
+      const text = message(err);
+      setError(text.startsWith("401") ? "口令不正确：要填 .env 里 ADMIN_TOKEN= 后面那一串" : text);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (isAdmin) {
+    return (
+      <div className="admin-lock">
+        <span className="pass"><LockOpen size={14} aria-hidden="true" /> 已解锁，可以修改</span>
+        <button type="button" className="secondary" onClick={() => { setAdminToken(""); onChange(""); }}>锁上</button>
+      </div>
+    );
+  }
+  if (!editing) {
+    return (
+      <div className="admin-lock">
+        <span className="meta"><Lock size={14} aria-hidden="true" /> 只读</span>
+        <button type="button" className="secondary" onClick={() => setEditing(true)}>输入管理员口令</button>
+      </div>
+    );
+  }
+  return (
+    <form className="admin-lock" onSubmit={save}>
+      <input
+        type="password" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus autoComplete="off"
+        placeholder="管理员口令" aria-label="管理员口令"
+      />
+      <button type="submit" disabled={busy || !draft.trim()}>解锁</button>
+      <button type="button" className="secondary" onClick={() => { setEditing(false); setError(null); }}>取消</button>
+      {error && <span className="fail admin-lock-error">{error}</span>}
+    </form>
+  );
+}
+
+/**
+ * 设置（PLAN §8.1 v4.16）：左栏 运行状态 · 模型 · 小红书 · 运行参数，每栏有自己的网址（/settings/models）；
+ * 原「平台检测」页并进「运行状态」。管理员口令只保存在本标签页的会话存储里，关闭标签即清除。
+ */
 export default function SettingsPage() {
+  const raw = useParams().tab;
+  const tab: Tab = TABS.find((t) => t.id === raw)?.id ?? "status";
   const [token, setToken] = useState(getAdminToken());
-  const [draft, setDraft] = useState(token);
   const [services, setServices] = useState<Service[]>([]);
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [params, setParams] = useState<Param[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [tokenState, setTokenState] = useState<"ok" | "bad" | null>(null);
-  const [tokenError, setTokenError] = useState<string | null>(null);
-
   const isAdmin = Boolean(token);
 
   async function loadAll() {
@@ -50,62 +122,46 @@ export default function SettingsPage() {
   }
 
   useEffect(() => { loadAll(); }, []);
-
-  // 保存前先核对一次口令：不对就当场说，不用等到添加服务时才发现
-  async function saveToken(e: FormEvent) {
-    e.preventDefault();
-    const value = cleanToken(draft);
-    setDraft(value);
-    setTokenError(null);
-    setAdminToken(value);
-    if (!value) { setToken(""); setTokenState(null); return; }
-    try {
-      await api("/api/settings/check", { admin: true });
-      setToken(value);
-      setTokenState("ok");
-    } catch (err) {
-      setAdminToken("");
-      setToken("");
-      setTokenState("bad");
-      setTokenError(message(err));
-    }
-  }
+  useEffect(() => {
+    document.title = `${TABS.find((t) => t.id === tab)?.label} · 设置 · 场景找一找`;
+  }, [tab]);
 
   return (
-    <main className="page">
-      <h1>设置</h1>
-      <p className="lead">管理员口令只保存在本标签页的会话存储里，关闭标签即清除。</p>
-      <ErrorBox error={error} />
-
-      <Section title="管理员口令">
-        <form className="row" onSubmit={saveToken}>
-          <input
-            type="password"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="填写 ADMIN_TOKEN 环境变量的值"
-            style={{ maxWidth: 360 }}
-            autoComplete="off"
-          />
-          <button type="submit">保存</button>
-          {tokenState === "ok" && <span className="pass">口令正确，可以修改设置</span>}
-          {tokenState === "bad" && (
-            <span className="fail">
-              {tokenError?.startsWith("401") ? "口令不正确：要填 .env 里 ADMIN_TOKEN= 后面那一串" : tokenError}
-            </span>
+    <main className="page wide settings-page">
+      <div className="settings-head">
+        <h1>设置</h1>
+        <AdminLock isAdmin={isAdmin} onChange={setToken} />
+      </div>
+      <div className="settings-body">
+        <nav className="settings-nav" aria-label="设置">
+          {TABS.map((t) => (
+            <NavLink key={t.id} to={`/settings/${t.id}`} className={() => (t.id === tab ? "active" : "")}>{t.label}</NavLink>
+          ))}
+        </nav>
+        <div className="settings-main">
+          <ErrorBox error={error} />
+          {tab === "status" && <StatusPanel isAdmin={isAdmin} />}
+          {tab === "models" && (
+            <>
+              <p className="hint settings-intro">先加模型服务，再加模型，最后给每一步选模型。其他人能看到当前用的模型，看不到 Key。</p>
+              <ModelServicesSection services={services} isAdmin={isAdmin} onRefresh={loadAll} />
+              <ModelsSection models={models} services={services} isAdmin={isAdmin} onRefresh={loadAll} />
+              <RolesSection roles={roles} models={models} isAdmin={isAdmin} onRefresh={loadAll} />
+            </>
           )}
-          {!isAdmin && tokenState !== "bad" && <span className="hint">未填口令时只能查看，不能修改</span>}
-        </form>
-      </Section>
-
-      <ModelServicesSection services={services} isAdmin={isAdmin} onRefresh={loadAll} />
-      <ModelsSection models={models} services={services} isAdmin={isAdmin} onRefresh={loadAll} />
-      <RolesSection roles={roles} models={models} isAdmin={isAdmin} onRefresh={loadAll} />
-      <XhsAccountSection isAdmin={isAdmin} />
-      <XhsSearchSection params={params.filter((p) => XHS_PARAM.test(p.key))} isAdmin={isAdmin} onRefresh={loadAll} />
-      <Section title="运行参数">
-        <ParamsTable params={params.filter((p) => !XHS_PARAM.test(p.key))} isAdmin={isAdmin} onRefresh={loadAll} />
-      </Section>
+          {tab === "xhs" && (
+            <>
+              <XhsAccountSection isAdmin={isAdmin} />
+              <XhsSearchSection params={params.filter((p) => XHS_PARAM.test(p.key))} isAdmin={isAdmin} onRefresh={loadAll} />
+            </>
+          )}
+          {tab === "params" && (
+            <Section title="运行参数" hint="同时进行的车型数、模型并发与每分钟请求上限、各来源的请求间隔与每日上限等。">
+              <ParamsTable params={params.filter((p) => !XHS_PARAM.test(p.key))} isAdmin={isAdmin} onRefresh={loadAll} />
+            </Section>
+          )}
+        </div>
+      </div>
     </main>
   );
 }
@@ -224,6 +280,7 @@ function ModelsSection({ models, services, isAdmin, onRefresh }: { models: Model
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<number | null>(null);
   const [results, setResults] = useState<Record<number, TestResult | string>>({});
+  const queryClient = useQueryClient();
 
   function reset() {
     setEditing(null); setModelName(""); setThinkOff(DEFAULT_OFF); setThinkOn(DEFAULT_ON); setJsonMode(true); setError(null);
@@ -276,7 +333,10 @@ function ModelsSection({ models, services, isAdmin, onRefresh }: { models: Model
       setResults((prev) => ({ ...prev, [m.id]: r }));
     } catch (err) {
       setResults((prev) => ({ ...prev, [m.id]: message(err) }));
-    } finally { setTesting(null); }
+    } finally {
+      setTesting(null);
+      void queryClient.invalidateQueries({ queryKey: ["status"] });
+    }
   }
 
   const svcName = (id: number) => services.find((s) => s.id === id)?.name ?? String(id);

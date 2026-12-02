@@ -1,39 +1,23 @@
-"""应用外壳：探测接口的令牌保护、单页应用托管、健康检查。"""
+"""应用外壳：运行状态的权限、单页应用托管、健康检查。"""
 
 
-def test_probe_disabled_without_token_env(make_client):
-    client = make_client()
-    assert client.get("/api/probe/resources").status_code == 404
+def test_probe_is_gone(make_client):
+    """平台检测并入设置的运行状态（v4.16），检测令牌取消。"""
+    assert make_client().get("/api/probe/resources").status_code == 404
 
 
-def test_probe_requires_matching_token(make_client):
-    client = make_client(PROBE_TOKEN="s3cret-token")
-    assert client.get("/api/probe/resources").status_code == 401
-    assert client.get("/api/probe/resources", headers={"X-Probe-Token": "wrong"}).status_code == 401
-    resp = client.get("/api/probe/resources", headers={"X-Probe-Token": "s3cret-token"})
-    assert resp.status_code == 200
-    assert "PROBE_TOKEN" in resp.json()["env_names"]
-    assert "s3cret-token" not in resp.text
-
-
-def test_job_list_requires_token(make_client):
-    client = make_client(PROBE_TOKEN="tok")
-    assert client.get("/api/probe/jobs").status_code == 401
-    resp = client.get("/api/probe/jobs", headers={"X-Probe-Token": "tok"})
-    assert resp.status_code == 200 and isinstance(resp.json(), list)
-
-
-def test_request_info_hides_secrets(make_client):
-    client = make_client(PROBE_TOKEN="tok")
-    resp = client.get(
-        "/api/probe/request",
-        headers={"X-Probe-Token": "tok", "Cookie": "sid=abc; theme=dark", "X-Forwarded-User": "zhang"},
-    )
+def test_status_is_public_without_database(make_client):
+    resp = make_client().get("/api/status")
     body = resp.json()
-    headers = {h["name"]: h for h in body["headers"]}
-    assert "abc" not in resp.text and "tok" not in headers["x-probe-token"]["value"]
-    assert headers["x-forwarded-user"]["value"] == "zhang" and headers["x-forwarded-user"]["identity_hint"]
-    assert body["cookie_names"] == ["sid", "theme"]
+    assert resp.status_code == 200 and body["db"] == "error"
+    assert body["server"]["version"] == "4.18" and "uptime_s" in body["server"]
+
+
+def test_status_check_requires_admin(make_client):
+    assert make_client().post("/api/status/check").status_code == 503  # 没设 ADMIN_TOKEN
+    client = make_client(ADMIN_TOKEN="tok")
+    assert client.post("/api/status/check").status_code == 401
+    assert client.post("/api/status/check", headers={"X-Admin-Token": "wrong"}).status_code == 401
 
 
 def test_spa_fallback_and_static(make_client):

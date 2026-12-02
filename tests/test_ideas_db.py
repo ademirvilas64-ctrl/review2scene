@@ -280,7 +280,16 @@ def test_draft_detail_and_highlights(ideas):
     assert draft["who"]["source"] == "推导" and draft["pain"]["text"] == "要当场挪东西"
     assert valet["idea"]["solutions"] == ["饭局当天提前提醒腾出后备箱", "车内物品分区记录"]
     assert valet["idea"]["direction"] == "座舱空间服务" and "身心关怀" in valet["idea"]["directions"]
-    assert valet["voices"]["support"][0]["review_id"] == rids[0]
+    # v4.17：抽屉里的口碑原文走证据列表，主线车主在前，整段带高亮；长条上露的原声只有高亮部分
+    ev = client.get(f"/api/cards/{valet['no']}/evidence").json()
+    first = ev["items"][0]
+    assert first["review_id"] == rids[0] and first["main"] is True
+    sec = first["sections"][0]
+    assert {(m["label"], js_slice(sec["text"], m["start"], m["end"])) for m in sec["marks"]} >= {
+        ("时刻", "经常喊代驾的时候"), ("卡在哪", "要把后备箱的东西清出来，放到后座上才行"), ("怎么变通", "所以饭局都开别的车")}
+    preview = items["饭局后叫代驾，后备箱要当场腾空"]["voice_preview"]
+    assert preview and all(piece in sec["text"] for piece in preview[0]["pieces"])
+    assert "经常喊代驾的时候" in "".join(preview[0]["pieces"])
     assert valet["fields"]["insight"].startswith("商务饭局后叫代驾") and valet["fields"]["featureLogic"] == "饭局当天提前提醒腾出后备箱"
 
     # 主线车主那条口碑：时刻、卡在哪、怎么变通三处高亮，UTF-16 位置切出来和原话一样

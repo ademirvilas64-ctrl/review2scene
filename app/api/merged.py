@@ -29,21 +29,22 @@ def study_ids(text: str) -> list[int]:
     return ids
 
 
-async def _studies(conn, ids: list[int]) -> list[tuple]:
+async def _studies(conn, ids: list[int]) -> tuple[list[tuple], list[str]]:
+    """(要合并的研究, 其中已删除的研究编号)。不存在的、删掉的研究跳过（v4.18）。"""
     cur = await conn.execute(
-        "SELECT id, short_id, status, series_ids, pipeline FROM studies WHERE id = ANY(%s)", (ids,),
+        "SELECT id, short_id, status, series_ids, pipeline, deleted_at IS NOT NULL FROM studies WHERE id = ANY(%s)", (ids,),
     )
     found = {r[0]: r for r in await cur.fetchall()}
-    return [found[i] for i in ids if i in found]  # 不存在的研究跳过
+    return [found[i][:5] for i in ids if i in found and not found[i][5]], [found[i][1] for i in ids if i in found and found[i][5]]
 
 
 @router.get("/cards")
 async def merged_cards(studies: str = "") -> dict:
     ids = study_ids(studies)
     async with await aconnect() as conn:
-        rows = await _studies(conn, ids)
+        rows, deleted = await _studies(conn, ids)
         if not rows:
-            raise HTTPException(404, "研究不存在")
+            raise HTTPException(404, "这几个研究都不存在或已删除")
         names = await _series_names(conn, sorted({s for r in rows for s in r[3]}))
         items, themes, sections = await load_card_list(conn, [r[0] for r in rows])
         topics = await load_topics(conn, [r[0] for r in rows if r[4] == "ideas"])
@@ -60,6 +61,7 @@ async def merged_cards(studies: str = "") -> dict:
         **payload,
         "notes": {},  # 各研究的出卡说明不在合并页显示
         "topics": topics,
+        "deleted": deleted,
     }
 
 
@@ -74,7 +76,7 @@ class MergedExportIn(BaseModel):
 @router.post("/export")
 async def merged_export(body: MergedExportIn) -> Response:
     async with await aconnect() as conn:
-        rows = await _studies(conn, body.studies)
+        rows, _ = await _studies(conn, body.studies)
         selected: list[dict[str, Any]] = (
             await load_cards(conn, [r[0] for r in rows], body.cards or None) if rows else []
         )

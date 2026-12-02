@@ -4,6 +4,7 @@
  */
 
 import type { CardFace, CardMark } from "../api/types";
+import { GENERAL_SCENE } from "./grouping";
 import { matchesPlatform, type PlatformFilter } from "./platforms";
 import { idList } from "./urlState";
 
@@ -65,10 +66,6 @@ export function ideaDirection(c: CardFace): string {
   return c.agent_direction || "待定";
 }
 
-export function firstSolution(c: CardFace): string {
-  return c.solutions?.find((s) => s.text)?.text ?? c.insight ?? "";
-}
-
 export function matchesIdea(c: CardFace, s: IdeaListState, marked: Map<number, CardMark>): boolean {
   if (s.dir && ideaDirection(c) !== s.dir) return false;
   if (s.veh.length && !c.vehicles.some((v) => s.veh.includes(v.series_id))) return false;
@@ -111,7 +108,33 @@ export function groupIdeas(ideas: CardFace[], sceneOrder: string[]): SceneGroup[
     .map(([scene, list]) => ({ scene, ideas: [...list].sort(byEvidence) }));
 }
 
-/** Idea 页上一条 idea 的链接（v4.15 起 /studies/:id/ideas/:no；老的 /cards/:no 照样能开）。 */
-export function ideaPath(studyId: number, no: string): string {
-  return `/studies/${studyId}/ideas/${encodeURIComponent(no)}`;
+/** 场景目录（v4.16）：四组（工作 / 家庭 / 个人 / 通用），每组下面是具体场景和条数，0 条的也列出来。
+ *  只是把「工作 - 工作代步」显示成「工作」下的「工作代步」，scene 照抄场景库原字符串。 */
+export interface DirectoryGroup {
+  domain: string;
+  count: number;
+  scenes: { scene: string; label: string; count: number }[];
+}
+
+/** 「工作 - 工作代步」→ 工作 / 工作代步；通用 / 特殊场景的定位是「通用」，名字照旧。 */
+export function splitScene(scene: string): { domain: string; label: string } {
+  if (scene === GENERAL_SCENE || !scene.includes(" - ")) return { domain: "通用", label: scene };
+  return { domain: scene.split(" - ", 1)[0].trim(), label: scene.slice(scene.indexOf(" - ") + 3).trim() };
+}
+
+export function sceneDirectory(sceneOrder: string[], counts: Map<string, number>): DirectoryGroup[] {
+  const groups: DirectoryGroup[] = [];
+  const scenes = [...sceneOrder, ...[...counts.keys()].filter((s) => !sceneOrder.includes(s))];
+  for (const scene of scenes) {
+    const { domain, label } = splitScene(scene);
+    let g = groups.find((x) => x.domain === domain);
+    if (!g) {
+      g = { domain, count: 0, scenes: [] };
+      groups.push(g);
+    }
+    const n = counts.get(scene) ?? 0;
+    g.count += n;
+    g.scenes.push({ scene, label, count: n });
+  }
+  return groups;
 }

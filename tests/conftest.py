@@ -14,7 +14,7 @@ def make_client(monkeypatch, tmp_path):
         (dist / "index.html").write_text("<!doctype html><title>r2s</title>", encoding="utf-8")
         (dist / "assets" / "app-abc123.js").write_text("console.log(1)", encoding="utf-8")
         monkeypatch.setenv("WEB_DIST", str(dist))
-        for name in ("PROBE_TOKEN", "DATABASE_URL", "XHS_MCP_URL", "XHS_MCP_TOKEN"):
+        for name in ("ADMIN_TOKEN", "DATABASE_URL", "XHS_MCP_URL", "XHS_MCP_TOKEN"):
             monkeypatch.delenv(name, raising=False)
         for name, value in env.items():
             monkeypatch.setenv(name, value)
